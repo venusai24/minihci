@@ -1,4 +1,4 @@
-"""Migration benchmark (FR-3.1, FR-3.5, NFR-5). OWNER SCRIPT: talks to a real MiniHCI install.
+"""Migration benchmark. OWNER SCRIPT: talks to a real MiniHCI install.
 
 Uses the REST API only. Refuses to run unless MINIHCI_REAL_HOSTS is set.
 Writes docs/benchmarks/migration-<date>.md; failed rounds are listed, not timed.

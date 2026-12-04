@@ -1,4 +1,4 @@
-"""Scheduler configuration loading (FR-3.2, FR-3.4, D-022, D-025)."""
+"""Scheduler configuration loading (D-022, D-025)."""
 
 from dataclasses import dataclass
 

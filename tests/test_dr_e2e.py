@@ -1,4 +1,4 @@
-"""M5 acceptance: site loss, failover to the DR site within the RPO target (FR-5.3, NFR-8).
+"""M5 acceptance: site loss, failover to the DR site within the RPO target.
 
 FakeDriver plus the real loops called by hand (replicate_once, the worker via drain, heartbeat_once, failover_once,
 the API and the vm.replicate / vm.dr_failover task code). Nothing of them is mocked; only the clock is faked.
@@ -112,7 +112,7 @@ def test_site_loss_failover_within_rpo(session_factory, clock):
     assert row.data_loss_s == pytest.approx(10.0)
     assert row.data_loss_s <= INTERVAL + RPO_SLACK_S
 
-    # F7 / FR-5.4: the failover numbers are readable through the API, newest first
+    # the failover numbers are readable through the API, newest first
     r = client.get(f"/vms/{vm}/failovers")
     assert r.status_code == 200, r.text
     (api_row,) = r.json()

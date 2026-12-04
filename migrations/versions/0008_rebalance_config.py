@@ -1,4 +1,4 @@
-"""scheduler_config: rebalancer settings (FR-3.4, D-025)
+"""scheduler_config: rebalancer settings (D-025)
 
 Revision ID: 0008
 Revises: 0007

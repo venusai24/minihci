@@ -1,4 +1,4 @@
-"""Level-triggered failover pass (FR-4.2, FR-4.4, D-028). Reads and writes the DB only, never calls a driver."""
+"""Level-triggered failover pass (D-028). Reads and writes the DB only, never calls a driver."""
 
 import logging
 from datetime import UTC, datetime, timedelta

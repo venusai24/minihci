@@ -163,7 +163,7 @@ def list_replicas(vm_id: int, session: Session = Depends(get_session)) -> list[d
 
 @router.get("/vms/{vm_id}/failovers")
 def list_failovers(vm_id: int, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
-    """FR-5.4: the stored failover numbers, newest first. data_loss_s is a lower bound (D-037): it is measured from
+    """The stored failover numbers, newest first. data_loss_s is a lower bound (D-037): it is measured from
     the old host's last heartbeat, which precedes the real failure, and is null for a forced failover of a live host;
     failover_ms runs from the task's record step to the switch."""
     if session.get(Vm, vm_id) is None:

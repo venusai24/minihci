@@ -106,7 +106,7 @@ def test_stray_value_error_is_a_500_not_a_400(session_factory):
     assert TestClient(app, raise_server_exceptions=False).get("/boom").status_code == 500
 
 
-# --- DELETE /hosts/{id} (Q02.3) ---
+# --- DELETE /hosts/{id} ---
 
 
 def _ready(session_factory, name="a", uri=URI):

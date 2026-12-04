@@ -136,7 +136,7 @@ def test_migrate_not_running_and_dst_exists(drv, stub_libvirt):
     assert "vm1" in stub_libvirt.host(U1).domains
 
 
-# ---- Q10.7 fix round ----
+# ---- fix round ----
 
 
 def _pool(stub_libvirt, name, path):

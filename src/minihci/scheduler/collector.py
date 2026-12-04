@@ -1,4 +1,4 @@
-"""Host metrics collector (FR-3.3, D-023). Observation only: reads host stats, never mutates hosts or tasks."""
+"""Host metrics collector (D-023). Observation only: reads host stats, never mutates hosts or tasks."""
 
 import logging
 import threading

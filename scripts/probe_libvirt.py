@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Probe the real hosts with libvirt-python before the libvirt driver is written.
 
-Answers the questions the overnight queue (Q10, Q12) depends on:
+Answers the questions the libvirt driver depends on:
   1. Does libvirt-python import in this environment?
   2. Can this user open qemu+ssh connections to the hosts (no sudo)?
   3. Can a qcow2 overlay be created through a libvirt dir pool on the NFS share?

@@ -1,4 +1,4 @@
-"""vms.actual_state gains 'pending_restart'; ha_restarts table (FR-4.2, FR-4.4, D-028)
+"""vms.actual_state gains 'pending_restart'; ha_restarts table (D-028)
 
 Revision ID: 0010
 Revises: 0009

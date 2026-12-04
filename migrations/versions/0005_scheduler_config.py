@@ -1,4 +1,4 @@
-"""scheduler_config: single-row table holding placement settings (FR-3.2, D-022)
+"""scheduler_config: single-row table holding placement settings (D-022)
 
 Revision ID: 0005
 Revises: 0004

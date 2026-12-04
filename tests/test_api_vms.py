@@ -110,7 +110,7 @@ def test_get_vm_fields(client, session_factory, driver, host_id):
     assert body["name"] == "web1" and body["host_id"] == host_id and body["actual_state"] == "running"
 
 
-# --- auto placement (Q06.3, FR-3.2, D-022) ---
+# --- auto placement (D-022) ---
 
 
 def _add_host(session_factory, name, cpu, mem, status="ready"):
@@ -174,7 +174,7 @@ def test_auto_place_replay_same_task(client, session_factory):
     assert _counts(session_factory) == (1, 1)
 
 
-# --- migrate (Q08.4, FR-3.1, D-024) ---
+# --- migrate (D-024) ---
 
 URI_B = "qemu+ssh://b/system"
 

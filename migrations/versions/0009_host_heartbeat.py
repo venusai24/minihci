@@ -1,4 +1,4 @@
-"""hosts: suspect/dead statuses and missed_heartbeats (FR-4.1, D-027)
+"""hosts: suspect/dead statuses and missed_heartbeats (D-027)
 
 Revision ID: 0009
 Revises: 0008

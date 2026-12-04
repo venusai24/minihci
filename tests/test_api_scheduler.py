@@ -20,7 +20,7 @@ def test_get_scheduler_config_default(session_factory):
     assert r.json() == {**DEFAULTS, "cpu_headroom_pct": 80}
 
 
-# --- PUT /scheduler/config (Q06.5) ---
+# --- PUT /scheduler/config ---
 import pytest
 
 from minihci.driver.fake import FakeDriver
@@ -92,7 +92,7 @@ def test_put_replay(client):
     assert client.put("/scheduler/config", json={"cpu_headroom_pct": 70}, headers=h).status_code == 409
 
 
-# --- rebalance settings (Q09.1) ---
+# --- rebalance settings ---
 def test_put_rebalance_round_trip(client, session_factory):
     body = {
         "cpu_headroom_pct": 70,

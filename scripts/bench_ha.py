@@ -1,4 +1,4 @@
-"""HA failover benchmark (FR-4.2, NFR-5). OWNER SCRIPT: talks to a real MiniHCI install.
+"""HA failover benchmark. OWNER SCRIPT: talks to a real MiniHCI install.
 
 Uses the REST API only. Refuses to run unless MINIHCI_REAL_HOSTS is set.
 Prints the cue for destroying the host VM, records t0 when you press Enter, then polls

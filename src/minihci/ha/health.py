@@ -1,4 +1,4 @@
-"""Pure host-health state machine (FR-4.1, D-027). `ready` is the PRD's "up"."""
+"""Pure host-health state machine (D-027). `ready` is the PRD's "up"."""
 
 from datetime import datetime
 

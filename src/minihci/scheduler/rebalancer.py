@@ -1,4 +1,4 @@
-"""One rebalancer pass (FR-3.4, D-025). Reads the DB only, never calls a driver; only enqueues vm.migrate."""
+"""One rebalancer pass (D-025). Reads the DB only, never calls a driver; only enqueues vm.migrate."""
 
 import logging
 import threading

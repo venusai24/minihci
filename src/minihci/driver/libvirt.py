@@ -1,4 +1,4 @@
-"""libvirt connection layer (D-026, FR-4.1 groundwork).
+"""libvirt connection layer (D-026 groundwork).
 
 libvirt-python is imported lazily via load_libvirt(). The event loop must be running before any
 connection is opened, otherwise setKeepAlive raises.
@@ -539,7 +539,7 @@ class LibvirtDriver:
 
         self._storage(run)
 
-    # ---- migration (D-026, FR-3.2) ----
+    # ---- migration (D-026) ----
 
     def _evict_dead_or_both(self, pairs, lib) -> None:
         """After a connection-level migrate failure evict the conns that are dead; if none is, evict both."""

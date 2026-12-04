@@ -1,4 +1,4 @@
-"""migrations: live-migration records with duration and downtime (FR-3.5, D-024)
+"""migrations: live-migration records with duration and downtime (D-024)
 
 Revision ID: 0007
 Revises: 0006

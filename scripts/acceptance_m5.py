@@ -1,4 +1,4 @@
-"""M5 acceptance: simulated site loss and DR failover (NFR-8). OWNER SCRIPT: destroys the primary host VMs.
+"""M5 acceptance: simulated site loss and DR failover. OWNER SCRIPT: destroys the primary host VMs.
 
 Protects the VM, starts a marker writer in the guest (a timestamp per second), waits for >= 2 succeeded
 replicas plus a random 0..interval s, records stop_at, then runs `virsh -c qemu:///system destroy <host>`
@@ -30,7 +30,7 @@ MARKER_LOOP = "sudo sh -c 'while true; do date +%s >> /root/marks; sync; sleep 1
 # Fresh deadline for the dead-host wait, independent of the replica wait: heartbeat_dead_after_s is 30 s,
 # so 120 s leaves ample margin without being eaten by time already spent before the destroy.
 DEAD_WAIT_S = 120.0
-SLACK_S = 30  # NFR-8: within target is interval + 30 s
+SLACK_S = 30  # within target is interval + 30 s
 
 
 def verdict(stop_at: float, last_mark: float, interval: int) -> tuple[float, bool]:

@@ -1,4 +1,4 @@
-"""Table tests for the pure rebalance policy (FR-3.4, D-025)."""
+"""Table tests for the pure rebalance policy (D-025)."""
 
 from types import SimpleNamespace as NS
 

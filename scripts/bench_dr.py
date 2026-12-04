@@ -1,4 +1,4 @@
-"""DR replication benchmark (FR-5, NFR-8). OWNER SCRIPT: talks to a real MiniHCI install and a real CirrOS guest.
+"""DR replication benchmark. OWNER SCRIPT: talks to a real MiniHCI install and a real CirrOS guest.
 
 Sets the protection policy (interval 60 s, retention rounds+1), then for each round writes --write-mib MiB
 of random data in the guest over its console (virsh console through pexpect), waits for the next

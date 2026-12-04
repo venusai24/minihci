@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 1 acceptance (FR-1.5, NFR-1). OWNER SCRIPT: runs against real hosts.
+# Milestone 1 acceptance. OWNER SCRIPT: runs against real hosts.
 # Refuses to run unless MINIHCI_REAL_HOSTS is set. Uses only the minihci CLI (REST API).
 #
 # Required env:

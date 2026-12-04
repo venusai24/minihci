@@ -1,4 +1,4 @@
-"""host_metrics: per-host CPU/memory samples (FR-3.3, D-023)
+"""host_metrics: per-host CPU/memory samples (D-023)
 
 Revision ID: 0006
 Revises: 0005

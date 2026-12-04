@@ -1,4 +1,4 @@
-"""Pure placement policy (FR-3.2, D-022). No DB or driver access."""
+"""Pure placement policy (D-022). No DB or driver access."""
 
 PLACEABLE_STATUSES = ("ready",)
 

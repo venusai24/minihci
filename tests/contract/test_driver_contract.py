@@ -1,4 +1,4 @@
-"""One suite for every HostDriver implementation (FR-1, FR-2, FR-2.1, FR-3.2)."""
+"""One suite for every HostDriver implementation."""
 
 import time
 from contextlib import contextmanager

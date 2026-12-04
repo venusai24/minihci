@@ -1,4 +1,4 @@
-"""Pure helpers shared by the owner benchmark scripts (NFR-5). No I/O besides stderr/exit."""
+"""Pure helpers shared by the owner benchmark scripts. No I/O besides stderr/exit."""
 
 import math
 import os

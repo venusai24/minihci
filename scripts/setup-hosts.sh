@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MiniHCI reproducible host setup (NFR-7). OWNER SCRIPT: runs sudo/virsh/ssh on the real laptop.
+# MiniHCI reproducible host setup. OWNER SCRIPT: runs sudo/virsh/ssh on the real laptop.
 # The owner must review this script before running it. It was written unattended and never executed.
 # Refuses to run unless MINIHCI_REAL_HOSTS is set.
 #

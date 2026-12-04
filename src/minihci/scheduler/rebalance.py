@@ -1,4 +1,4 @@
-"""Pure rebalance policy (FR-3.4, D-025). No DB or driver access."""
+"""Pure rebalance policy (D-025). No DB or driver access."""
 
 from dataclasses import dataclass
 

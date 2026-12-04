@@ -24,7 +24,7 @@ class ReconcileReport:
     actual_drift: list[int] = field(default_factory=list)
     unknown: list[tuple[int, str]] = field(default_factory=list)  # (host_id, domain name)
     skipped: list[int] = field(default_factory=list)
-    corrective: list[int] = field(default_factory=list)  # task ids (Q04.3)
+    corrective: list[int] = field(default_factory=list)  # task ids
     unhealthy: list[int] = field(default_factory=list)  # VMs paused by a disk I/O error (D-026 amendment 4)
 
 

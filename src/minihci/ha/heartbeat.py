@@ -1,4 +1,4 @@
-"""Host heartbeats (FR-4.1, D-027). Pings hosts in parallel and applies the pure `next_health`."""
+"""Host heartbeats (D-027). Pings hosts in parallel and applies the pure `next_health`."""
 
 import logging
 import threading

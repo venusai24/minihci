@@ -1,4 +1,4 @@
-"""Scheduler configuration API (FR-3.2, D-022)."""
+"""Scheduler configuration API (D-022)."""
 
 import logging
 from dataclasses import asdict

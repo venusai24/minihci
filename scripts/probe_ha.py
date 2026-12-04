@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HA failover dry run on real hosts, before the HA code (Q12/Q13) is written.
+"""HA failover dry run on real hosts, before the HA code was written.
 
 Measures what the overnight queue can't:
   1. How fast libvirt notices a host power cut (keepalive close callback, fresh connect).
