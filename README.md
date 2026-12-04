@@ -33,6 +33,19 @@ uv run pytest -q
 
 Then see [CONTRIBUTING.md](CONTRIBUTING.md) to run the API, worker and CLI.
 
+## Results
+
+Measured on a three-host KVM lab (nested VMs, shared NFS). Small sample sizes, so treat them as indicative; full tables are in [docs/reference.md](docs/reference.md).
+
+| What | Result |
+|---|---|
+| Live migration downtime | 78–115 ms (3 runs, idle guest) |
+| Host failure to VM running again | 27.5 s with a 15 s NFS lease (raw restart, 1 run) |
+| DR failover time | 2.7 s from the latest replica |
+| Incremental replication sync | about 0.55 s per round with 8 MiB written |
+| Incremental replica size | 0.7 MB after 60 s idle, against 50 MB for a full copy |
+| Crash safety | worker SIGKILLed at random steps; tasks always finish or roll back cleanly |
+
 ## Status and limits
 
 API, task engine, worker, libvirt driver, HA, DR replication and CLI are built. The web dashboard is not. No power fencing (HA relies on NFS and QEMU image locks), a single worker process, and the control plane itself is not replicated.
