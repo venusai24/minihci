@@ -84,15 +84,16 @@ def next_replica(
     )
 
 
-def prune_ids(succeeded: list[ReplicaInfo], retention: int) -> list[int]:
-    """Ids safe to delete: keep the newest `retention` plus their backing chains.
+def prune_ids(succeeded: list[ReplicaInfo], retention: int, pinned: frozenset[int] = frozenset()) -> list[int]:
+    """Ids safe to delete: keep the newest `retention`, the pinned ids (D-043), plus their backing chains.
 
-    Returned grouped by chain, highest seq first, so children go before parents.
+    Callers pass replicas of one dest_site only. Returned grouped by chain, highest seq first, so children go
+    before parents.
     """
     retention = max(retention, 1)
-    newest = _by_age(succeeded)[::-1][:retention]
-    keep: set[int] = {r.id for r in newest}
-    for k in newest:
+    kept = _by_age(succeeded)[::-1][:retention] + [r for r in succeeded if r.id in pinned]
+    keep: set[int] = {r.id for r in kept}
+    for k in kept:
         for r in succeeded:
             if r.chain_id == k.chain_id and r.seq < k.seq:
                 keep.add(r.id)

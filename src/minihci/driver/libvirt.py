@@ -29,6 +29,7 @@ from minihci.driver.base import (
     HostStats,
     HostUnreachable,
     MigrationResult,
+    PowerState,
 )
 from minihci.driver.libvirt_errors import load_libvirt, map_error
 from minihci.driver.libvirt_stats import cpu_pct, map_domain_state, mem_used_mb, migration_result
@@ -243,6 +244,7 @@ class LibvirtDriver:
     IMAGES_POOL = "minihci-images"
     VMS_POOL = "minihci-vms"
     DR_POOL = "minihci-dr"
+    REPLICA_POOL = "minihci-replicas"
 
     BACKUP_POLL_S = 0.5
 
@@ -257,9 +259,11 @@ class LibvirtDriver:
         storage_root: str = "/srv/minihci/images",
         storage_timeout_s: float = 30,
         dr_root: str = "/srv/minihci/dr",
+        primary_replica_root: str = "/srv/minihci/replicas",
         backup_timeout_s: float = 1800,
     ) -> None:
         self._dr_root = dr_root
+        self._replica_root = primary_replica_root
         self._backup_timeout_s = backup_timeout_s
         self._storage_uris = list(storage_uris or [])
         self._storage_timeout_s = storage_timeout_s
@@ -280,6 +284,27 @@ class LibvirtDriver:
 
     def ping(self, uri: str, timeout: float = 3) -> bool:
         return self._conns.ping(uri, timeout)
+
+    def power_off(self, power_uri: str, power_id: str) -> None:
+        """Hard power-off of `power_id` through the BMC's libvirt URI; idempotent. Same deadline as storage calls."""
+
+        def run(conn) -> None:
+            dom = self._lookup(conn, power_id)
+            if dom.isActive():
+                dom.destroy()
+
+        self._attempt(power_uri, run)
+
+    def power_status(self, power_uri: str, power_id: str) -> PowerState:
+        """ON or OFF; UNKNOWN on any error (unreachable BMC, timeout, unknown id): the caller must not assume off."""
+
+        def run(conn) -> PowerState:
+            return PowerState.ON if self._lookup(conn, power_id).isActive() else PowerState.OFF
+
+        try:
+            return self._attempt(power_uri, run)
+        except DriverError:
+            return PowerState.UNKNOWN
 
     @contextlib.contextmanager
     def _op(self, uri: str):
@@ -378,6 +403,10 @@ class LibvirtDriver:
         with self._op(uri) as conn:
             self._lookup(conn, name).create()
 
+    def suspend_domain(self, uri: str, name: str) -> None:
+        with self._op(uri) as conn:
+            self._lookup(conn, name).suspend()  # libvirt treats an already paused domain as success
+
     def resume_domain(self, uri: str, name: str) -> None:
         with self._op(uri) as conn:
             self._lookup(conn, name).resume()
@@ -447,16 +476,24 @@ class LibvirtDriver:
     def _in_dr(self, *paths: str) -> bool:
         return any(self._dir(p) == os.path.normpath(self._dr_root) for p in paths)
 
-    def _check_disk_path(self, path: str) -> None:
-        if self._dir(path) not in (os.path.normpath(self._storage_root), os.path.normpath(self._dr_root)):
-            raise DriverError(f"disk path must be directly under {self._storage_root} or {self._dr_root}")
+    def _in_replica(self, *paths: str) -> bool:
+        return any(self._dir(p) == os.path.normpath(self._replica_root) for p in paths)
 
-    def _ensure_pools(self, conn, dr: bool = False) -> list:
-        """Image and VM pools, plus the DR pool when `dr` (created on demand, same path rule)."""
+    def _check_disk_path(self, path: str) -> None:
+        roots = (self._storage_root, self._dr_root, self._replica_root)
+        if self._dir(path) not in map(os.path.normpath, roots):
+            raise DriverError(
+                f"disk path must be directly under {self._storage_root}, {self._dr_root} or {self._replica_root}"
+            )
+
+    def _ensure_pools(self, conn, dr: bool = False, replica: bool = False) -> list:
+        """Image and VM pools, plus the DR / primary-replica pools when asked (created on demand, same path rule)."""
         lib = load_libvirt()
         wanted = [(self.IMAGES_POOL, self._image_root), (self.VMS_POOL, self._storage_root)]
         if dr:
             wanted.append((self.DR_POOL, self._dr_root))
+        if replica:
+            wanted.append((self.REPLICA_POOL, self._replica_root))
         pools = []
         for name, path in wanted:
             try:
@@ -475,13 +512,15 @@ class LibvirtDriver:
         return pools
 
     def _pool_for(self, pools: list, path: str):
-        """The pool that holds new volumes at `path` (storage_root or dr_root)."""
+        """The pool that holds new volumes at `path` (storage_root, dr_root or primary_replica_root)."""
+        if self._in_replica(path):
+            return pools[-1]  # appended last by _ensure_pools
         return pools[2] if self._dir(path) == os.path.normpath(self._dr_root) else pools[1]
 
-    def _find_volume(self, conn, dr: bool = False):
+    def _find_volume(self, conn, dr: bool = False, replica: bool = False):
         """Return lookup(path) -> volume or None, after ensuring and refreshing the pools."""
         lib = load_libvirt()
-        pools = self._ensure_pools(conn, dr)
+        pools = self._ensure_pools(conn, dr, replica)
         for pool in pools:
             pool.refresh(0)  # the pool caches its volume list; another host may have changed the share
 
@@ -497,7 +536,7 @@ class LibvirtDriver:
 
     def disk_exists(self, path: str) -> bool:
         def run(conn) -> bool:
-            _, lookup = self._find_volume(conn, self._in_dr(path))
+            _, lookup = self._find_volume(conn, self._in_dr(path), self._in_replica(path))
             return lookup(path) is not None
 
         return self._storage(run)
@@ -506,14 +545,18 @@ class LibvirtDriver:
         try:
             base = resolve_image(base_image, self._image_root)  # D-014
         except ValueError as e:
-            try:
-                base = resolve_image(base_image, self._dr_root)  # a DR replica chain overlays DR disks
-            except ValueError:
+            for root in (self._dr_root, self._replica_root):  # a replica chain overlays replica disks
+                try:
+                    base = resolve_image(base_image, root)
+                    break
+                except ValueError:
+                    pass
+            else:
                 raise DriverError(f"invalid base image: {e}") from e
         self._check_disk_path(path)
 
         def run(conn) -> None:
-            pools, lookup = self._find_volume(conn, self._in_dr(path, base))
+            pools, lookup = self._find_volume(conn, self._in_dr(path, base), self._in_replica(path, base))
             if lookup(path) is not None:
                 raise _Precondition(f"disk {path} already exists")
             bvol = lookup(base)
@@ -531,7 +574,7 @@ class LibvirtDriver:
         self._check_disk_path(path)
 
         def run(conn) -> None:
-            _, lookup = self._find_volume(conn, self._in_dr(path))
+            _, lookup = self._find_volume(conn, self._in_dr(path), self._in_replica(path))
             vol = lookup(path)
             if vol is None:
                 raise _Precondition(f"disk {path} not found")
@@ -591,7 +634,7 @@ class LibvirtDriver:
         self._check_disk_path(path)
 
         def run(conn) -> None:
-            pools, lookup = self._find_volume(conn, self._in_dr(path, like))
+            pools, lookup = self._find_volume(conn, self._in_dr(path, like), self._in_replica(path, like))
             if lookup(path) is not None:
                 raise _Precondition(f"disk {path} already exists")
             lvol = lookup(like)
@@ -605,7 +648,7 @@ class LibvirtDriver:
         self._check_disk_path(path)
 
         def run(conn) -> int:
-            _, lookup = self._find_volume(conn, self._in_dr(path))
+            _, lookup = self._find_volume(conn, self._in_dr(path), self._in_replica(path))
             vol = lookup(path)
             if vol is None:
                 raise _Precondition(f"disk {path} not found")

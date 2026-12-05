@@ -27,8 +27,8 @@ Stack: Python 3.12, FastAPI, PostgreSQL, libvirt Python bindings, pytest. A Reac
 1. **Hosts and VM lifecycle.** Register and remove hosts. Create a VM (qcow2 overlay on shared NFS), start, stop, reboot and delete it. Reconcile the database with libvirt at startup and every 30 seconds. A small CLI wraps the API.
 2. **Crash-safe task engine.** Every change is a task with recorded steps. Clients can send an idempotency key so retries are safe. If the control plane dies mid-task, the task resumes or rolls back on restart, and tasks on the same VM never run at once.
 3. **Live migration and scheduler.** Migrate a running VM to a named host. When no host is named, place the VM by a documented policy (best fit on memory, with a CPU headroom limit) and reject it if nothing fits. Collect per-host CPU and memory, and run a rebalancer with a cooldown to avoid ping-pong. Record duration and downtime of every migration.
-4. **High availability.** Heartbeat every host and mark it suspect, then dead. Restart a dead host's VMs on surviving hosts, and never before the old host is confirmed dead. VMs that cannot be placed stay visible as `pending_restart`.
-5. **Disaster-recovery replication.** A per-VM policy sets the replication interval and retention. Replication is incremental after the first full copy. A failover command boots the latest replica at the DR site, and the API reports each VM's lag and achieved RPO.
+4. **High availability.** Heartbeat every host and mark it suspect, then dead. Restart a dead host's VMs on surviving hosts, and never before the old host is confirmed dead. VMs that cannot be placed stay visible as `pending_restart`. A host with a power endpoint is powered off first, and if that fails nothing is restarted until an operator confirms.
+5. **Disaster-recovery replication.** A per-VM policy sets the replication interval and retention. Replication is incremental after the first full copy. A failover command boots the latest replica at the DR site, and the API reports each VM's lag and achieved RPO. After a failover the VM can be replicated back and moved home with a planned failback.
 6. **Dashboard.** Pages for hosts, VMs, tasks and replication, using only the public REST API.
 
 ## Quality requirements
@@ -49,14 +49,14 @@ Every mutating endpoint returns `202` with a task ID and accepts an optional `Id
 
 | Area | Endpoints |
 | --- | --- |
-| Hosts | `POST/GET /hosts`, `DELETE /hosts/{id}`, `GET /hosts/{id}/health` |
+| Hosts | `POST/GET /hosts`, `DELETE /hosts/{id}`, `GET /hosts/{id}/health`, `PUT /hosts/{id}/power`, `POST /hosts/{id}/fence/confirm` |
 | VMs | `POST/GET /vms`, `GET/DELETE /vms/{id}`, `POST /vms/{id}/start\|stop\|reboot\|migrate` |
 | Tasks | `GET /tasks`, `GET /tasks/{id}` |
 | Scheduler | `GET/PUT /scheduler/config` |
-| Replication | `PUT /vms/{id}/protection`, `POST /vms/{id}/failover` |
+| Replication | `PUT/GET /vms/{id}/protection`, `GET /vms/{id}/replicas`, `GET /replication`, `POST /vms/{id}/failover\|failback`, `GET /vms/{id}/failovers\|failbacks` |
 | Metrics | `GET /metrics` |
 
-The main tables are `hosts`, `vms`, `tasks`, `host_metrics`, `migrations`, `protection_policies` and `replicas`. Each VM stores both a desired and an actual state. That pair is what lets reconciliation and HA work: the system always knows what should be running and can act to make it so.
+The main tables are `hosts`, `vms`, `tasks`, `host_metrics`, `migrations`, `protection_policies`, `replicas`, `host_fences`, `dr_failovers` and `dr_failbacks`. Each VM stores both a desired and an actual state. That pair is what lets reconciliation and HA work: the system always knows what should be running and can act to make it so.
 
 ## Results to publish
 

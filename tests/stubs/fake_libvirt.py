@@ -252,6 +252,14 @@ class FakeDomain:
     def shutdown(self):
         self._stop("shutdown")
 
+    def suspend(self):
+        self._check("suspend")
+        if self.state_ == CONSTS["VIR_DOMAIN_PAUSED"]:
+            return
+        if self.state_ != RUNNING:
+            raise _err("VIR_ERR_OPERATION_INVALID", "domain is not running")
+        self.state_, self.reason_ = CONSTS["VIR_DOMAIN_PAUSED"], 1
+
     def resume(self):
         self._check("resume")
         if self.state_ != CONSTS["VIR_DOMAIN_PAUSED"]:

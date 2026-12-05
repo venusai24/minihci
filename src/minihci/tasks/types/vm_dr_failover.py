@@ -4,6 +4,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from minihci.driver.base import DomainSpec, DomainState, DriverError, HostUnreachable
+from minihci.ha.fencing import power_fence_ok
 from minihci.models import DrFailover, Host, ProtectionPolicy, Replica, Task, Vm
 from minihci.tasks.executor import Step, StepContext, TaskType
 from minihci.tasks.locks import LOCK_NAMESPACE
@@ -67,7 +68,7 @@ def record(ctx: StepContext) -> None:
         dr = s.get(Host, ctx.params["dr_host_id"])
         if src.site == "dr":
             raise RuntimeError(f"vm {vm.name} already runs at the DR site")
-        if replica is None or replica.vm_id != vm.id or replica.status != "succeeded":
+        if replica is None or replica.vm_id != vm.id or replica.status != "succeeded" or replica.dest_site != "dr":
             raise RuntimeError(f"replica {ctx.params['replica_id']} is not a succeeded replica of vm {vm.name}")
         if dr is None or dr.site != "dr":
             raise RuntimeError(f"host {ctx.params['dr_host_id']} is not a DR-site host")
@@ -97,6 +98,7 @@ def _check_dead(ctx: StepContext, row: DrFailover, vm_name: str) -> tuple[str, s
         s.execute(text("SELECT pg_advisory_xact_lock(:ns, 0)"), {"ns": LOCK_NAMESPACE["scheduler"]})
         old = s.get(Host, row.from_host_id)
         name, status, uri = old.name, old.status, old.libvirt_uri
+        unfenced = old.power_uri is not None and not power_fence_ok(s, old, ctx.settings, _now())
         reclaiming = s.scalars(
             select(Task.id)
             .where(Task.type == "host.reclaim", Task.target_id == old.id, Task.state.in_(("pending", "running")))
@@ -107,6 +109,10 @@ def _check_dead(ctx: StepContext, row: DrFailover, vm_name: str) -> tuple[str, s
             raise RuntimeError(f"host {name} is {status}, not dead; refusing to start a second copy of vm {vm_name}")
         if reclaiming is not None:
             raise RuntimeError(f"host {name} has an open host.reclaim; refusing to start a second copy of vm {vm_name}")
+        if unfenced:  # M7: for a power host only a power fence counts, never an unreachable libvirt
+            raise RuntimeError(
+                f"host {name} has no power fence for this outage; refusing to start a second copy of vm {vm_name}"
+            )
     return name, uri
 
 

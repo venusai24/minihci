@@ -9,10 +9,12 @@ from minihci.tasks.registry import register
 # Forward-only and idempotent: each step looks at the real state first. The worker holds the host lock.
 
 
-def _stale(ctx: StepContext, name: str) -> bool:
-    """Stale unless a live VM row with this name points at this host."""
+def _stale(ctx: StepContext, name: str) -> bool | None:
+    """True: a stale copy of a VM we manage. False: belongs here. None: no vms row at all, not ours (never touch)."""
     with ctx.session_factory() as s:
         rows = list(s.scalars(select(Vm).where(Vm.name == name)))
+    if not rows:
+        return None
     return not any(v.desired_state != "absent" and v.host_id == ctx.target_id for v in rows)
 
 
@@ -25,7 +27,20 @@ def remove_stale(ctx: StepContext) -> None:
         with ctx.session_factory() as s, s.begin():
             for vm_id in s.scalars(select(Vm.id).where(Vm.name == name).order_by(Vm.id)).all():
                 s.execute(text("SELECT pg_advisory_xact_lock(:ns, :id)"), {"ns": LOCK_NAMESPACE["vm"], "id": vm_id})
-            if not _stale(ctx, name):
+            stale = _stale(ctx, name)
+            if stale is None:
+                ctx.log.warning(
+                    "unmanaged domain skipped",
+                    extra={
+                        "fields": {
+                            "event": "unmanaged_domain_skipped",
+                            "vm": name,
+                            "host_id": ctx.target_id,
+                            "task_id": ctx.task_id,
+                        }
+                    },
+                )
+            if not stale:
                 continue
             state = ctx.driver.domain_state(uri, name)
             if state is None:

@@ -84,17 +84,12 @@ def test_not_due_before_interval(session_factory, driver, host):
     assert len(replicate_once(session_factory, S, later)) == 1
 
 
-def test_skips_stopped_disabled_dr_site_and_busy(session_factory, driver, host):
+def test_skips_stopped_disabled_and_busy(session_factory, driver, host):
     stopped = protected(session_factory, driver, host, name="stopped")
     disabled = protected(session_factory, driver, host, name="disabled", enabled=False)
-    dr = protected(session_factory, driver, host, name="dr")
     busy = protected(session_factory, driver, host, name="busy")
     with session_factory() as s, s.begin():
         s.get(Vm, stopped).actual_state = "stopped"
-    other = add_ready_host(session_factory, driver, name="b", uri="qemu+ssh://b/system")
-    with session_factory() as s, s.begin():
-        s.get(Host, other).site = "dr"
-        s.get(Vm, dr).host_id = other
     add_task(session_factory, busy, "vm.stop", "running")
     assert disabled and replicate_once(session_factory, S, NOW) == []
     assert pending(session_factory) == []

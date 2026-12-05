@@ -412,6 +412,7 @@ def test_replication_table(monkeypatch):
     row = {
         "vm_id": 3,
         "vm_name": "web1",
+        "dest_site": "dr",
         "interval_s": 60,
         "last_replicated_at": None,
         "lag_s": None,
@@ -423,7 +424,7 @@ def test_replication_table(monkeypatch):
     assert res.exit_code == 0, res.output
     assert "VM_NAME" in res.stdout
     line = res.stdout.splitlines()[1].split()
-    assert line == ["3", "web1", "60", "-", "-", "-", "False"]
+    assert line == ["3", "web1", "dr", "60", "-", "-", "-", "False"]
     assert "None" not in res.stdout
     res = runner.invoke(cli.app, ["--json", "replication"])
     assert json.loads(res.stdout) == [row]

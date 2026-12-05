@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from minihci.driver import libvirt as lv
@@ -8,6 +10,7 @@ from minihci.driver.base import (
     DomainState,
     DriverError,
     HostUnreachable,
+    PowerState,
 )
 
 U1 = "qemu+ssh://root@host1/system"
@@ -139,7 +142,6 @@ def test_connection_loss_during_op_drops_conn_and_is_unreachable(drv, stub_libvi
 
 def test_start_has_no_timeout_waits_for_slow_create(drv, stub_libvirt):
     import threading
-    import time
 
     drv.define_domain(U1, SPEC)
     ev = stub_libvirt.hang(U1, "create")
@@ -251,3 +253,57 @@ def test_system_error_on_a_dead_connection_is_unreachable_and_evicts(drv, stub_l
     with pytest.raises(HostUnreachable):
         drv.start_domain(U1, "vm1")
     assert U1 not in drv._conns.cached_uris()
+
+
+# ---- power control through a BMC libvirt URI ----
+
+
+def test_power_off_destroys_active_domain(drv, stub_libvirt):
+    drv.define_domain(U1, SPEC)
+    drv.start_domain(U1, "vm1")
+    drv.power_off(U1, "vm1")
+    assert drv.domain_state(U1, "vm1") == DomainState.SHUT_OFF
+
+
+def test_power_off_inactive_is_noop(drv):
+    drv.define_domain(U1, SPEC)
+    drv.power_off(U1, "vm1")
+    drv.power_off(U1, "vm1")
+    assert drv.domain_state(U1, "vm1") == DomainState.SHUT_OFF
+
+
+def test_power_off_unknown_domain_raises_driver_error(drv):
+    with pytest.raises(DomainNotFound):
+        drv.power_off(U1, "nope")
+
+
+def test_power_off_unreachable_bmc(drv, stub_libvirt):
+    stub_libvirt.host(U1).down = True
+    with pytest.raises(HostUnreachable):
+        drv.power_off(U1, "vm1")
+
+
+def test_power_status_maps_isactive(drv):
+    drv.define_domain(U1, SPEC)
+    assert drv.power_status(U1, "vm1") == PowerState.OFF
+    drv.start_domain(U1, "vm1")
+    assert drv.power_status(U1, "vm1") == PowerState.ON
+    assert drv.power_status(U1, "nope") == PowerState.UNKNOWN
+
+
+def test_power_status_unknown_on_connect_error(drv, stub_libvirt):
+    stub_libvirt.host(U1).down = True
+    assert drv.power_status(U1, "vm1") == PowerState.UNKNOWN
+
+
+def test_power_call_times_out(drv, stub_libvirt):
+    drv._storage_timeout_s = 0.3
+    ev = stub_libvirt.hang(U1)
+    t0 = time.monotonic()
+    try:
+        assert drv.power_status(U1, "vm1") == PowerState.UNKNOWN
+        with pytest.raises(HostUnreachable):
+            drv.power_off(U1, "vm1")
+        assert time.monotonic() - t0 < 2
+    finally:
+        ev.set()

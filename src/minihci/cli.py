@@ -169,13 +169,46 @@ def hosts_add(
     name: str,
     uri: str,
     site: str = typer.Option("primary", "--site", help="primary or dr"),
+    power_uri: str | None = typer.Option(None, "--power-uri", help="power endpoint URI (with --power-id)"),
+    power_id: str | None = typer.Option(None, "--power-id", help="power endpoint domain/id"),
     idempotency_key: str | None = IDEMPOTENCY_OPT,
     wait: bool = WAIT_OPT,
 ) -> None:
     body: dict[str, Any] = {"name": name, "libvirt_uri": uri}
     if site != "primary":
         body["site"] = site
+    if power_uri is not None:
+        body["power_uri"] = power_uri
+    if power_id is not None:
+        body["power_id"] = power_id
     submit(ctx, "POST", "/hosts", body, idempotency_key, wait)
+
+
+@hosts_app.command("power")
+def hosts_power(
+    ctx: typer.Context,
+    host_id: int,
+    uri: str | None = typer.Option(None, "--uri"),
+    id_: str | None = typer.Option(None, "--id"),
+    clear: bool = typer.Option(False, "--clear", help="remove the power endpoint"),
+    idempotency_key: str | None = IDEMPOTENCY_OPT,
+    wait: bool = WAIT_OPT,
+) -> None:
+    if clear == (uri is not None or id_ is not None):
+        raise typer.BadParameter("give --uri and --id, or --clear")
+    body = {"power_uri": None, "power_id": None} if clear else {"power_uri": uri, "power_id": id_}
+    submit(ctx, "PUT", f"/hosts/{host_id}/power", body, idempotency_key, wait)
+
+
+@hosts_app.command("fence-confirm")
+def hosts_fence_confirm(
+    ctx: typer.Context,
+    host_id: int,
+    idempotency_key: str | None = IDEMPOTENCY_OPT,
+    wait: bool = WAIT_OPT,
+) -> None:
+    """Confirm a dead power host is off, so its VMs may restart (no BMC call)."""
+    submit(ctx, "POST", f"/hosts/{host_id}/fence/confirm", None, idempotency_key, wait)
 
 
 @hosts_app.command("list")
@@ -298,7 +331,7 @@ def vms_protection(ctx: typer.Context, vm_id: int) -> None:
 
 @vms_app.command("replicas")
 def vms_replicas(ctx: typer.Context, vm_id: int) -> None:
-    cols = ["id", "mode", "status", "seq", "snapshot_time", "size_bytes", "duration_ms"]
+    cols = ["id", "dest_site", "mode", "status", "seq", "snapshot_time", "size_bytes", "duration_ms"]
     output(ctx, request(ctx, "GET", f"/vms/{vm_id}/replicas"), cols)
 
 
@@ -334,13 +367,46 @@ def vms_failover(
     submit(ctx, "POST", f"/vms/{vm_id}/failover", body or None, idempotency_key, wait)
 
 
+@vms_app.command("failbacks")
+def vms_failbacks(ctx: typer.Context, vm_id: int) -> None:
+    """Planned failbacks of the VM, newest first."""
+    cols = ["id", "task_id", "from_host_id", "to_host_id", "replica_id", "running_at", "failback_ms"]
+    cols += ["final_sync_bytes", "data_loss_s"]
+    output(ctx, request(ctx, "GET", f"/vms/{vm_id}/failbacks"), cols)
+
+
+@vms_app.command("failback")
+def vms_failback(
+    ctx: typer.Context,
+    vm_id: int,
+    to: int | None = typer.Option(None, "--to", help="Primary-site host id (default: best fit)"),
+    idempotency_key: str | None = IDEMPOTENCY_OPT,
+    wait: bool = WAIT_OPT,
+) -> None:
+    """Planned failback from the DR site to the primary site."""
+    submit(ctx, "POST", f"/vms/{vm_id}/failback", {"host_id": to} if to is not None else None, idempotency_key, wait)
+    if wait:  # wait_for_task exits non-zero on failure, so this prints on success only
+        typer.echo(
+            f"note: forward protection is off; re-enable with: minihci vms protect {vm_id} --interval N --retention N"
+        )
+
+
 @app.command("replication")
 def replication(ctx: typer.Context) -> None:
     data = request(ctx, "GET", "/replication")
     if ctx.obj.json:
         output(ctx, data)
         return
-    cols = ["vm_id", "vm_name", "interval_s", "last_replicated_at", "lag_s", "achieved_rpo_s", "within_target"]
+    cols = [
+        "vm_id",
+        "vm_name",
+        "dest_site",
+        "interval_s",
+        "last_replicated_at",
+        "lag_s",
+        "achieved_rpo_s",
+        "within_target",
+    ]
     rows = [{c: "-" if r.get(c) is None else r[c] for c in cols} for r in data]
     print_table(rows, cols)
 

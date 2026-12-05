@@ -22,6 +22,7 @@ class Env:
     base_image: str
     disk_dir: str
     dr_dir: str = "/dr"
+    kind: str = "fake"
 
     def name(self) -> str:
         return f"mhci-contract-{uuid.uuid4().hex[:8]}"
@@ -50,7 +51,7 @@ def _libvirt() -> Env:
     hosts = [h.strip() for h in os.environ["MINIHCI_REAL_HOSTS"].split(",") if h.strip()]
     uris = [f"qemu+ssh://root@{h}/system" for h in hosts]
     d = LibvirtDriver(storage_uris=uris, image_root=os.path.dirname(BASE_IMAGE), storage_root=DISK_DIR, dr_root=DR_DIR)
-    return Env(d, uris[0], uris[-1], BASE_IMAGE, DISK_DIR, DR_DIR)
+    return Env(d, uris[0], uris[-1], BASE_IMAGE, DISK_DIR, DR_DIR, "libvirt")
 
 
 @pytest.fixture(

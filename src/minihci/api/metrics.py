@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from minihci.api import dr as dr_api
-from minihci.models import HaRestart, Host, Migration, ProtectionPolicy, Replica, Task, Vm
+from minihci.models import HaRestart, Host, HostFence, Migration, ProtectionPolicy, Replica, Task, Vm
 
 router = APIRouter()
 
@@ -33,6 +33,7 @@ class DbCollector:
         yield from self._hosts()
         yield from self._migrations()
         yield from self._ha()
+        yield from self._fences()
         yield from self._replication()
 
     def _replication(self) -> Iterator[Metric]:
@@ -54,16 +55,18 @@ class DbCollector:
                 .group_by(Replica.mode)
             ).all()
         lag = GaugeMetricFamily(
-            "minihci_replication_lag_seconds", "Seconds since the VM's newest replica", labels=["vm"]
+            "minihci_replication_lag_seconds", "Seconds since the VM's newest replica", labels=["vm", "dest_site"]
         )
         within = GaugeMetricFamily(
-            "minihci_replication_within_target", "1 when the VM meets its RPO target (D-036)", labels=["vm"]
+            "minihci_replication_within_target",
+            "1 when the VM meets its RPO target (D-036)",
+            labels=["vm", "dest_site"],
         )
         for name, st in statuses:
             if st["lag_s"] is not None:  # lag only once there is a replica
-                lag.add_metric([name], st["lag_s"])
+                lag.add_metric([name, st["dest_site"]], st["lag_s"])
             # a protected VM with no succeeded replica yet is out of target (protection_status gives False)
-            within.add_metric([name], 1.0 if st["within_target"] else 0.0)
+            within.add_metric([name, st["dest_site"]], 1.0 if st["within_target"] else 0.0)
         yield lag
         yield within
         reps = GaugeMetricFamily("minihci_replicas", "Replicas by mode and status", labels=["mode", "status"])
@@ -74,6 +77,27 @@ class DbCollector:
         for mode, total in sizes:
             by.add_metric([mode], float(total))
         yield by
+
+    def _fences(self) -> Iterator[Metric]:
+        with self._sf() as s:
+            ms = [
+                r[0] / 1000.0
+                for r in s.execute(
+                    select(HostFence.fence_ms).where(HostFence.status == "succeeded", HostFence.fence_ms.is_not(None))
+                ).all()
+            ]
+            counts = s.execute(
+                select(HostFence.method, HostFence.status, func.count()).group_by(HostFence.method, HostFence.status)
+            ).all()
+        h = HistogramMetricFamily("minihci_host_fence_seconds", "Time to fence a dead host in seconds")
+        buckets = [(str(float(b)), float(sum(v <= b for v in ms))) for b in BUCKETS]
+        buckets.append(("+Inf", float(len(ms))))
+        h.add_metric([], buckets, sum(ms))
+        yield h
+        g = GaugeMetricFamily("minihci_host_fences", "Host fences by method and status", labels=["method", "status"])
+        for method, status, n in counts:
+            g.add_metric([method, status], n)
+        yield g
 
     def _ha(self) -> Iterator[Metric]:
         with self._sf() as s:

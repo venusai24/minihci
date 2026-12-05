@@ -23,6 +23,7 @@ from minihci.driver.base import (
     HostStats,
     HostUnreachable,
     MigrationResult,
+    PowerState,
 )
 
 FAKE_DOWNTIME_MS = 30
@@ -89,8 +90,8 @@ class FakeDriver:
             h = state["hosts"][uri]
         except KeyError:
             raise HostUnreachable(f"host unreachable: {uri}") from None
-        if h.get("powered_off"):
-            raise HostUnreachable(f"host powered off: {uri}")
+        if h.get("powered_off") or h.get("partitioned"):
+            raise HostUnreachable(f"host powered off or partitioned: {uri}")
         return h
 
     # ---- test helper (not part of the protocol) -------------------------
@@ -113,6 +114,58 @@ class FakeDriver:
         with self._locked() as state:
             self._raw_host(state, uri)["powered_off"] = False
 
+    def partition_host(self, uri: str) -> None:
+        """Network partition: ping is False and per-host calls raise HostUnreachable, but domains keep running."""
+        with self._locked() as state:
+            self._raw_host(state, uri)["partitioned"] = True
+
+    def heal_host(self, uri: str) -> None:
+        with self._locked() as state:
+            self._raw_host(state, uri)["partitioned"] = False
+
+    def fake_bmc_down(self, power_uri: str) -> None:
+        with self._locked() as state:
+            down = state.setdefault("bmc_down", [])
+            if power_uri not in down:
+                down.append(power_uri)
+
+    def fake_bmc_up(self, power_uri: str) -> None:
+        with self._locked() as state:
+            if power_uri in state.get("bmc_down", []):
+                state["bmc_down"].remove(power_uri)
+
+    def running_copies(self, name: str) -> list[str]:
+        """URIs of hosts not powered off where `name` is RUNNING (partitioned hosts included)."""
+
+        def fn(state: dict[str, Any]) -> list[str]:
+            return [
+                u
+                for u, h in state["hosts"].items()
+                if not h.get("powered_off") and h["domains"].get(name, {}).get("state") == DomainState.RUNNING.value
+            ]
+
+        return self._call("running_copies", fn)
+
+    # ---- fake BMC: power_id is the managed host's libvirt URI, power_uri is ignored unless marked down
+    def power_off(self, power_uri: str, power_id: str) -> None:
+        def fn(state: dict[str, Any]) -> None:
+            if power_uri in state.get("bmc_down", []):
+                raise HostUnreachable(f"bmc unreachable: {power_uri}")
+            if power_id not in state["hosts"]:
+                raise DriverError(f"unknown power id: {power_id}")
+            state["hosts"][power_id]["powered_off"] = True
+
+        self._call("power_off", fn)
+
+    def power_status(self, power_uri: str, power_id: str) -> PowerState:
+        def fn(state: dict[str, Any]) -> PowerState:
+            h = state["hosts"].get(power_id)
+            if power_uri in state.get("bmc_down", []) or h is None:
+                return PowerState.UNKNOWN
+            return PowerState.OFF if h.get("powered_off") else PowerState.ON
+
+        return self._call("power_status", fn)
+
     @staticmethod
     def _raw_host(state: dict[str, Any], uri: str) -> dict[str, Any]:
         try:
@@ -124,7 +177,7 @@ class FakeDriver:
     def ping(self, uri: str, timeout: float = 3) -> bool:
         def fn(state: dict[str, Any]) -> bool:
             h = state["hosts"].get(uri)
-            return h is not None and not h.get("powered_off")
+            return h is not None and not h.get("powered_off") and not h.get("partitioned")
 
         return self._call("ping", fn)
 
@@ -225,6 +278,17 @@ class FakeDriver:
             d["state"] = DomainState.SHUT_OFF.value
 
         self._call("shutdown_domain", fn)
+
+    def suspend_domain(self, uri: str, name: str) -> None:
+        def fn(state: dict[str, Any]) -> None:
+            d = self._domain(state, uri, name)
+            if d["state"] == DomainState.PAUSED.value:
+                return
+            if d["state"] != DomainState.RUNNING.value:
+                raise DriverError(f"domain not running: {name}")
+            d["state"], d["reason"] = DomainState.PAUSED.value, "user"
+
+        self._call("suspend_domain", fn)
 
     def resume_domain(self, uri: str, name: str) -> None:
         def fn(state: dict[str, Any]) -> None:
@@ -394,7 +458,10 @@ class FakeDriver:
 
         def fn(state: dict[str, Any]) -> BackupResult:
             d = self._domain(state, uri, name)
-            if d["state"] != DomainState.RUNNING.value:
+            if d["state"] not in (
+                DomainState.RUNNING.value,
+                DomainState.PAUSED.value,
+            ):  # libvirt backs up paused guests
                 raise DriverError(f"domain not running: {name}")
             if d.get("backup_job"):
                 raise DriverError(f"backup job already active: {name}")

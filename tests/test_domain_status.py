@@ -145,3 +145,46 @@ def test_fake_resume():
     d.set_domain_state(U1, "vm1", DomainState.PAUSED, "user")
     d.resume_domain(U1, "vm1")
     assert d.domain_status(U1, "vm1") == DomainStatus(DomainState.RUNNING, None)
+
+
+def test_suspend_running():
+    d = FakeDriver()
+    d.add_host(U1, cpu_total=4, mem_total_mb=4096)
+    d.define_domain(U1, SPEC)
+    d.start_domain(U1, "vm1")
+    d.suspend_domain(U1, "vm1")
+    assert d.domain_status(U1, "vm1") == DomainStatus(DomainState.PAUSED, "user")
+
+
+def test_suspend_idempotent_when_paused():
+    d = FakeDriver()
+    d.add_host(U1, cpu_total=4, mem_total_mb=4096)
+    d.define_domain(U1, SPEC)
+    d.set_domain_state(U1, "vm1", DomainState.PAUSED, "ioerror")
+    d.suspend_domain(U1, "vm1")
+    assert d.domain_status(U1, "vm1") == DomainStatus(DomainState.PAUSED, "ioerror")
+
+
+def test_suspend_stopped_raises():
+    from minihci.driver.base import DomainNotFound, DriverError
+
+    d = FakeDriver()
+    d.add_host(U1, cpu_total=4, mem_total_mb=4096)
+    d.define_domain(U1, SPEC)
+    with pytest.raises(DriverError):
+        d.suspend_domain(U1, "vm1")
+    with pytest.raises(DomainNotFound):
+        d.suspend_domain(U1, "ghost")
+
+
+def test_libvirt_suspend(drv, stub_libvirt):
+    from minihci.driver.base import DomainNotFound, DriverError
+
+    with pytest.raises(DriverError):  # shut off
+        drv.suspend_domain(U1, "vm1")
+    _set(stub_libvirt, 1, 1)
+    drv.suspend_domain(U1, "vm1")
+    drv.suspend_domain(U1, "vm1")  # idempotent
+    assert drv.domain_status(U1, "vm1") == DomainStatus(DomainState.PAUSED, "user")
+    with pytest.raises(DomainNotFound):
+        drv.suspend_domain(U1, "ghost")

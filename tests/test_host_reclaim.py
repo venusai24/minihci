@@ -178,6 +178,33 @@ def test_row_pointing_at_this_host_still_takes_lock_and_is_kept(session_factory,
     assert driver.domain_state(URI, "web1") == DomainState.RUNNING
 
 
+def test_unmanaged_domains_never_removed(session_factory, driver, a_id, b_id, caplog):
+    """No vms row at all = not ours (the lab's own KVM host VMs): kept, warned, task succeeds."""
+    for n in ("host1", "host2"):
+        driver.define_domain(URI, DomainSpec(name=n, vcpus=1, mem_mb=512, disk_path=f"/x/{n}.qcow2"))
+    driver.start_domain(URI, "host2")
+    return_dead_host(session_factory, driver, a_id)
+    with caplog.at_level(logging.INFO):
+        drain(session_factory, driver)
+    assert driver.domain_state(URI, "host1") == DomainState.SHUT_OFF
+    assert driver.domain_state(URI, "host2") == DomainState.RUNNING
+    assert status(session_factory, a_id) == "ready"
+    (t,) = reclaim_tasks(session_factory)
+    assert t.state == "succeeded"
+    ev = [r.fields for r in caplog.records if getattr(r, "fields", {}).get("event") == "unmanaged_domain_skipped"]
+    assert sorted(e["vm"] for e in ev) == ["host1", "host2"]
+    assert all(e["host_id"] == a_id and e["task_id"] == t.id for e in ev)
+
+
+def test_row_on_another_host_removed_and_unmanaged_neighbour_kept(session_factory, driver, a_id, b_id):
+    vm = make_vm(session_factory, driver, a_id)
+    move_to_b(session_factory, driver, vm, b_id)
+    driver.define_domain(URI, DomainSpec(name="host1", vcpus=1, mem_mb=512, disk_path="/x/h1.qcow2"))
+    return_dead_host(session_factory, driver, a_id)
+    drain(session_factory, driver)
+    assert list(driver.list_domains(URI)) == ["host1"]
+
+
 def test_mark_ready_only_with_zero_missed(session_factory, driver, a_id):
     with session_factory() as s, s.begin():
         h = s.get(Host, a_id)

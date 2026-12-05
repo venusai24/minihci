@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from minihci.app import create_app
 from minihci.config import Settings
+from minihci.dr import backup as dr_backup
 from minihci.dr.chain import RPO_SLACK_S
 from minihci.dr.scheduler import replicate_once
 from minihci.driver.base import DomainState
@@ -41,6 +42,7 @@ def clock(monkeypatch):
             return now[0] if tz is not None else now[0].replace(tzinfo=None)
 
     monkeypatch.setattr(vr, "datetime", FakeDateTime)
+    monkeypatch.setattr(dr_backup, "datetime", FakeDateTime)
     return now
 
 

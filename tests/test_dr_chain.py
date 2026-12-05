@@ -92,6 +92,18 @@ def test_prune_edge_cases():
     assert prune_ids(chain(1, [0, 1], 1, 0), 5) == []
 
 
+def test_prune_keeps_pinned_and_ancestors():
+    a = chain(1, [0, 1, 2, 3], 1, 0)  # ids 1..4
+    b = chain(2, [0], 5, 10)  # id 5, newest
+    assert prune_ids(a + b, 1) == [4, 3, 2, 1]
+    assert prune_ids(a + b, 1, pinned=frozenset({3})) == [4]
+
+
+def test_prune_without_pins_unchanged():
+    a = chain(1, [0, 1], 1, 0)
+    assert prune_ids(a, 1, pinned=frozenset()) == prune_ids(a, 1) == []
+
+
 def test_identical_snapshot_time_orders_by_id():
     r = [rep(2, 2, 0, 0), rep(1, 1, 0, 0)]
     assert prune_ids(r, 1) == [1]

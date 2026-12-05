@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from minihci.config import Settings
+from minihci.dr import backup as dr_backup
 from minihci.driver.base import DomainState, DriverError
 from minihci.driver.fake import FAKE_BLOCK_BYTES, FakeDriver
 from minihci.models import Host, ProtectionPolicy, Replica, Task, Vm
@@ -221,8 +222,8 @@ def test_refuses_dr_site_vm(session_factory, driver, host_id, vm):
     with session_factory() as s, s.begin():
         s.get(Host, host_id).site = "dr"
     t = replicate(session_factory, driver, vm)
-    assert t.state == "rolled_back" and "primary" in t.error
-    assert rows(session_factory) == []
+    assert t.state == "succeeded"  # M8A: a VM at the DR site replicates back to the primary root
+    assert [r.dest_site for r in rows(session_factory)] == ["primary"]
 
 
 def test_refuses_without_enabled_policy(session_factory, driver, vm):
@@ -252,7 +253,7 @@ def leftovers(session_factory, driver, vm, abort_polls):
 
 def test_backup_waits_for_aborted_job(session_factory, driver, vm, monkeypatch):
     sleeps = []
-    monkeypatch.setattr(vr, "_sleep", sleeps.append, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", sleeps.append, raising=False)
     ctx, row = leftovers(session_factory, driver, vm, abort_polls=3)
     vr.backup(ctx)
     assert sleeps  # it polled instead of racing the unwinding job
@@ -262,7 +263,7 @@ def test_backup_waits_for_aborted_job(session_factory, driver, vm, monkeypatch):
 
 def test_backup_survives_abort_race(session_factory, driver, vm, monkeypatch):
     """The job ends between backup_active and abort_backup: 'no backup job' is success."""
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     ctx, row = leftovers(session_factory, driver, vm, abort_polls=0)
     real = driver.abort_backup
 
@@ -276,14 +277,14 @@ def test_backup_survives_abort_race(session_factory, driver, vm, monkeypatch):
 
 
 def test_backup_gives_up_if_job_never_ends(session_factory, driver, vm, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     ctx, _ = leftovers(session_factory, driver, vm, abort_polls=10_000)
     with pytest.raises(RuntimeError, match="still active"):
         vr.backup(ctx)
 
 
 def test_undo_waits_for_aborted_job(session_factory, driver, vm, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     ctx, row = leftovers(session_factory, driver, vm, abort_polls=3)
     vr.undo_backup(ctx)
     assert driver.list_checkpoints(URI, "web1") == []
@@ -291,7 +292,7 @@ def test_undo_waits_for_aborted_job(session_factory, driver, vm, monkeypatch):
 
 
 def test_undo_still_deletes_file_when_domain_parts_fail(session_factory, driver, vm, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     ctx, row = leftovers(session_factory, driver, vm, abort_polls=0)
     driver.fail = {"delete_checkpoint": 5, "abort_backup": 5}
     vr.undo_backup(ctx)
@@ -310,7 +311,7 @@ def failing_delete(driver, monkeypatch, bad_paths):
 
 
 def test_sweep_isolates_a_failing_dead_row(session_factory, driver, host_id, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     vm_id = make_vm(session_factory, driver, host_id)
     protect(session_factory, vm_id, retention=1)
     for i in range(3):  # chain_full every time with retention 1: rows 1,2 become prunable after the 3rd
@@ -337,7 +338,7 @@ def test_sweep_isolates_a_failing_dead_row(session_factory, driver, host_id, mon
 
 
 def test_retention_prune_isolates_a_failing_row(session_factory, driver, host_id, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     vm_id = make_vm(session_factory, driver, host_id)
     protect(session_factory, vm_id, retention=1)
     for i in range(3):
@@ -362,7 +363,7 @@ def test_retention_prune_isolates_a_failing_row(session_factory, driver, host_id
 
 
 def test_prune_sweeps_dead_rows_but_not_open_ones(session_factory, driver, vm, monkeypatch):
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     # row 1: undo failed, task finished failed, row still running, file still there
     ctx1, row1 = leftovers(session_factory, driver, vm, abort_polls=0)
     with session_factory() as s, s.begin():
@@ -389,7 +390,7 @@ def test_prune_sweeps_dead_rows_but_not_open_ones(session_factory, driver, vm, m
 def test_failed_incremental_falls_back_to_full(session_factory, driver, vm, caplog, monkeypatch):
     """F1: after a qemu kill the last checkpoint can be listed while its qcow2 bitmap is gone, so every incremental
     from it fails. The next replica after a failed incremental must be a full copy, not the same incremental again."""
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     driver.write_blocks(URI, "web1", [1, 2, 3])
     assert replicate(session_factory, driver, vm).state == "succeeded"
     driver.write_blocks(URI, "web1", [2, 7])
@@ -415,7 +416,7 @@ def test_failed_incremental_falls_back_to_full(session_factory, driver, vm, capl
 def test_prune_never_deletes_a_backing_file_under_a_live_child(session_factory, driver, host_id, monkeypatch):
     """F9: chain full+incr+incr is doomed and the top incremental's delete fails: its parents (the files it is backed
     by) must stay with their rows unpruned, the failed row stays retriable, and other doomed chains are still pruned."""
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
     vm_id = make_vm(session_factory, driver, host_id)
     protect(session_factory, vm_id, retention=3)
     for i in range(9):  # retention 3: chains (1,2,3), (4,5,6), (7,8,9)
@@ -432,7 +433,7 @@ def test_prune_never_deletes_a_backing_file_under_a_live_child(session_factory, 
         driver.create_blank_disk(r.dr_path, like=disk_path(session_factory, vm_id))
     top = c1[2]
     failing_delete(driver, monkeypatch, {top.dr_path})
-    vr.prune(step_ctx(session_factory, driver, vm_id))  # must not raise
+    vr.prune(step_ctx_for(session_factory, driver, vm_id, allrows[8]))  # must not raise
     by_id = {r.id: r for r in rows(session_factory)}
     for r in c1:  # the top could not be deleted, so its backing chain stays whole
         assert by_id[r.id].status == "succeeded", r.seq
@@ -441,8 +442,8 @@ def test_prune_never_deletes_a_backing_file_under_a_live_child(session_factory, 
         assert by_id[r.id].status == "pruned" and not driver.disk_exists(r.dr_path), r.seq
     # the next pass retries the failed row and, once it goes, the parents after it
     monkeypatch.undo()
-    monkeypatch.setattr(vr, "_sleep", lambda s: None, raising=False)
-    vr.prune(step_ctx(session_factory, driver, vm_id))
+    monkeypatch.setattr(dr_backup, "_sleep", lambda s: None, raising=False)
+    vr.prune(step_ctx_for(session_factory, driver, vm_id, allrows[8]))
     by_id = {r.id: r for r in rows(session_factory)}
     for r in c1:
         assert by_id[r.id].status == "pruned" and not driver.disk_exists(r.dr_path), r.seq
@@ -461,7 +462,23 @@ def test_snapshot_time_and_finished_at_use_one_clock(session_factory, driver, vm
             return t if tz is not None else t.replace(tzinfo=None)
 
     monkeypatch.setattr(vr, "datetime", FakeDateTime)
+    monkeypatch.setattr(dr_backup, "datetime", FakeDateTime)
     assert replicate(session_factory, driver, vm).state == "succeeded"
     (row,) = rows(session_factory)
     assert row.snapshot_time == t
     assert row.finished_at == t
+
+
+def test_backup_into_chain_full_then_incremental_and_rejects_primary(session_factory, driver, vm):
+    ctx = step_ctx(session_factory, driver, vm)
+    rid = dr_backup.backup_into_chain(ctx, vm, ctx.task_id, "dr")
+    (row,) = rows(session_factory)
+    assert (row.id, row.status, row.mode, row.seq) == (rid, "succeeded", "full", 0)
+    assert row.dr_path == f"{ctx.settings.dr_root}/vm{vm}-r{rid}.qcow2"
+    assert driver.disk_exists(row.dr_path) and row.finished_at and row.snapshot_time
+    ctx2 = step_ctx(session_factory, driver, vm)
+    rid2 = dr_backup.backup_into_chain(ctx2, vm, ctx2.task_id, "dr")
+    second = rows(session_factory)[1]
+    assert (second.id, second.status, second.mode, second.chain_id) == (rid2, "succeeded", "incremental", rid)
+    with pytest.raises(ValueError):
+        dr_backup.backup_into_chain(ctx2, vm, ctx2.task_id, "elsewhere")

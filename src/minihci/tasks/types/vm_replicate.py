@@ -1,9 +1,12 @@
-import time
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from minihci.dr.chain import ReplicaInfo, next_replica, prune_ids
+from minihci.dr import backup as dr_backup
+from minihci.dr.backup import CHECKPOINT_PREFIX, _info, _need_row, _row, _succeeded, _uri, _vm, stop_backup_job
+from minihci.dr.chain import prune_ids
+from minihci.dr.paths import dest_site_for
+from minihci.dr.pins import pinned_replica_ids
 from minihci.driver.base import CheckpointNotFound, DomainNotFound, DriverError, HostDriver, HostUnreachable
 from minihci.models import Host, ProtectionPolicy, Replica, Task, Vm
 from minihci.tasks.executor import Step, StepContext, TaskType
@@ -14,157 +17,18 @@ from minihci.tasks.registry import register
 # record of intent, written before any file or checkpoint exists. MiniHCI only ever touches checkpoints named
 # `minihci-*`: the libvirt driver does not guard names, so the guard lives here.
 
-CHECKPOINT_PREFIX = "minihci-"
-ABORT_POLLS = 60
-ABORT_POLL_S = 0.5
-_sleep = time.sleep  # tests replace it so the wait does not run in real time
 
-
-def stop_backup_job(driver: HostDriver, uri: str, name: str) -> None:
-    """Abort a running backup job and wait until it is really gone: on a real host abortJob() returns while the job
-    is still unwinding, and its checkpoint can only be dropped (or a new backup started) afterwards."""
-    if not driver.backup_active(uri, name):
-        return
-    try:
-        driver.abort_backup(uri, name)
-    except DriverError:
-        pass  # the job ended between the check and the abort ("no backup job"); the poll below decides
-    for _ in range(ABORT_POLLS):
-        if not driver.backup_active(uri, name):
-            return
-        _sleep(ABORT_POLL_S)
-    raise RuntimeError(f"backup job on {name} is still active after abort")
-
-
-def delete_minihci_checkpoints(driver: HostDriver, uri: str, name: str, keep: str | None = None) -> None:
+def delete_minihci_checkpoints(
+    driver: HostDriver, uri: str, name: str, keep: str | None = None, alive=lambda: None
+) -> None:
     """Delete every `minihci-*` checkpoint of the domain except `keep`. Foreign checkpoints are never touched."""
     for cp in driver.list_checkpoints(uri, name):
         if cp.startswith(CHECKPOINT_PREFIX) and cp != keep:
+            alive()
             try:
                 driver.delete_checkpoint(uri, name, cp)
             except CheckpointNotFound:
                 pass
-
-
-def _row(ctx: StepContext) -> Replica | None:
-    with ctx.session_factory() as s:
-        row = s.scalars(select(Replica).where(Replica.task_id == ctx.task_id)).one_or_none()
-        if row is not None:
-            s.expunge(row)
-        return row
-
-
-def _need_row(ctx: StepContext) -> Replica:
-    row = _row(ctx)
-    if row is None:
-        raise RuntimeError("plan has not recorded a replica")
-    return row
-
-
-def _uri(ctx: StepContext, host_id: int) -> str:
-    with ctx.session_factory() as s:
-        return s.get(Host, host_id).libvirt_uri
-
-
-def _vm(ctx: StepContext) -> Vm:
-    with ctx.session_factory() as s:
-        vm = s.get(Vm, ctx.target_id)
-        s.expunge(vm)
-        return vm
-
-
-def _info(r: Replica) -> ReplicaInfo:
-    return ReplicaInfo(
-        id=r.id,
-        chain_id=r.chain_id,
-        seq=r.seq,
-        dr_path=r.dr_path,
-        checkpoint=r.checkpoint,
-        snapshot_time=r.snapshot_time,
-        finished_at=r.finished_at,
-    )
-
-
-def _succeeded(s, vm_id: int) -> list[Replica]:
-    return list(s.scalars(select(Replica).where(Replica.vm_id == vm_id, Replica.status == "succeeded")))
-
-
-def plan(ctx: StepContext) -> None:
-    if _row(ctx) is not None:
-        return
-    with ctx.session_factory() as s:
-        vm = s.get(Vm, ctx.target_id)
-        host = s.get(Host, vm.host_id)
-        policy = s.get(ProtectionPolicy, vm.id)
-        if vm.desired_state != "running" or vm.actual_state != "running":
-            raise RuntimeError(f"vm {vm.name} is {vm.desired_state}/{vm.actual_state}, not running")
-        if host.status != "ready" or host.site != "primary":
-            raise RuntimeError(f"host {host.name} is {host.status} on site {host.site}, not a ready primary host")
-        if policy is None or not policy.enabled:
-            raise RuntimeError(f"vm {vm.name} has no enabled protection policy")
-        name, host_id, uri, retention = vm.name, host.id, host.libvirt_uri, policy.retention
-        succeeded = _succeeded(s, vm.id)
-        infos = [_info(r) for r in succeeded]
-        last = max(succeeded, key=lambda r: (r.snapshot_time, r.id)) if succeeded else None
-        last_path = last.dr_path if last else None
-        # the newest finished attempt (this task's own row does not exist yet)
-        newest = s.scalars(
-            select(Replica)
-            .where(Replica.vm_id == vm.id, Replica.status.in_(("succeeded", "failed", "pruned")))
-            .order_by(Replica.id.desc())
-            .limit(1)
-        ).first()
-        failed_incremental = newest is not None and newest.status == "failed" and newest.mode == "incremental"
-    checkpoints = ctx.driver.list_checkpoints(uri, name)
-    present = ctx.driver.disk_exists(last_path) if last_path else False
-    nxt = next_replica(infos, retention, checkpoints, present, failed_incremental)
-    with ctx.session_factory() as s, s.begin():
-        if s.scalars(select(Replica.id).where(Replica.task_id == ctx.task_id)).first() is not None:
-            return
-        row = Replica(
-            vm_id=ctx.target_id,
-            task_id=ctx.task_id,
-            host_id=host_id,
-            mode=nxt.mode,
-            status="running",
-            seq=nxt.seq,
-            since_checkpoint=nxt.since,
-            backing_path=nxt.backing,
-        )
-        s.add(row)
-        s.flush()
-        row.dr_path = f"{ctx.settings.dr_root}/vm{ctx.target_id}-r{row.id}.qcow2"
-        row.checkpoint = f"{CHECKPOINT_PREFIX}r{row.id}"
-        row.chain_id = row.id if nxt.mode == "full" else nxt.chain_id
-    if nxt.mode == "full" and nxt.reason != "first":
-        ctx.log.warning(
-            "replica_full_fallback reason=%s",
-            nxt.reason,
-            extra={"fields": {"event": "replica_full_fallback", "vm_id": ctx.target_id, "reason": nxt.reason}},
-        )
-
-
-def backup(ctx: StepContext) -> None:
-    row = _need_row(ctx)
-    if row.status == "succeeded":
-        return
-    vm = _vm(ctx)
-    uri = _uri(ctx, row.host_id)
-    # Leftovers of an interrupted attempt: a running job, this replica's checkpoint, a half-written target.
-    stop_backup_job(ctx.driver, uri, vm.name)
-    if row.checkpoint in ctx.driver.list_checkpoints(uri, vm.name):
-        ctx.driver.delete_checkpoint(uri, vm.name, row.checkpoint)
-    if ctx.driver.disk_exists(row.dr_path):
-        ctx.driver.delete_disk(row.dr_path)
-    if row.mode == "full":
-        ctx.driver.create_blank_disk(row.dr_path, like=vm.disk_path)
-    else:
-        ctx.driver.create_disk_overlay(row.backing_path, row.dr_path)
-    with ctx.session_factory() as s, s.begin():
-        s.get(Replica, row.id).snapshot_time = datetime.now(UTC)
-    result = ctx.driver.backup_domain(uri, vm.name, row.dr_path, row.checkpoint, row.since_checkpoint)
-    with ctx.session_factory() as s, s.begin():
-        s.get(Replica, row.id).duration_ms = result.duration_ms
 
 
 def undo_backup(ctx: StepContext) -> None:
@@ -174,6 +38,8 @@ def undo_backup(ctx: StepContext) -> None:
     vm = _vm(ctx)
     # Each domain part may fail (domain gone, host down, job still unwinding); none of that may keep the file here.
     try:
+        if dr_backup._host_dead(ctx, row.host_id):
+            raise HostUnreachable("source host is dead")  # skip host calls: they could hang and keep the VM lock
         uri = _uri(ctx, row.host_id)
         try:
             stop_backup_job(ctx.driver, uri, vm.name)
@@ -189,38 +55,32 @@ def undo_backup(ctx: StepContext) -> None:
         ctx.driver.delete_disk(row.dr_path)
 
 
+def plan(ctx: StepContext) -> None:
+    with ctx.session_factory() as s:
+        vm = s.get(Vm, ctx.target_id)
+        dest_site = dest_site_for(s.get(Host, vm.host_id).site)  # D-041: the destination follows the source site
+    dr_backup.plan(ctx, dest_site)
+
+
+def backup(ctx: StepContext) -> None:
+    dr_backup.backup(ctx)
+
+
 def record(ctx: StepContext) -> None:
-    row = _need_row(ctx)
-    if row.status == "succeeded":
-        return
-    size = ctx.driver.disk_allocation(row.dr_path)
-    with ctx.session_factory() as s, s.begin():
-        r = s.get(Replica, row.id)
-        r.size_bytes = size
-        # the worker clock, like snapshot_time in `backup`: achieved_rpo_s subtracts the two, so DB/worker skew
-        # must not leak into it
-        r.finished_at = datetime.now(UTC)
-        r.status = "succeeded"
-        mode, duration = r.mode, r.duration_ms
-    ctx.log.info(
-        "replica_succeeded",
-        extra={
-            "fields": {
-                "event": "replica_succeeded",
-                "vm_id": ctx.target_id,
-                "replica_id": row.id,
-                "mode": mode,
-                "size_bytes": size,
-                "duration_ms": duration,
-            }
-        },
-    )
+    dr_backup.record(ctx)
 
 
 def trim_checkpoints(ctx: StepContext) -> None:
     row = _need_row(ctx)
     vm = _vm(ctx)
-    delete_minihci_checkpoints(ctx.driver, _uri(ctx, row.host_id), vm.name, keep=row.checkpoint)
+    uri = _uri(ctx, row.host_id)
+    dr_backup._watched(
+        ctx,
+        row.host_id,
+        lambda c: delete_minihci_checkpoints(
+            ctx.driver, uri, vm.name, keep=row.checkpoint, alive=lambda: dr_backup.check(c)
+        ),
+    )
 
 
 def _warn_undeletable(ctx: StepContext, rid: int, path: str | None, err: Exception) -> None:
@@ -276,15 +136,21 @@ def sweep_dead_rows(ctx: StepContext) -> None:
 
 
 def prune(ctx: StepContext) -> None:
+    row = _need_row(ctx)
+    _prune(ctx, row.dest_site)  # DR files and DB rows only: nothing here talks to the source host (D-045)
+
+
+def _prune(ctx: StepContext, dest_site: str) -> None:
     sweep_dead_rows(ctx)
     with ctx.session_factory() as s:
         policy = s.get(ProtectionPolicy, ctx.target_id)
         retention = policy.retention if policy else 1
-        infos = [_info(r) for r in _succeeded(s, ctx.target_id)]
+        infos = [_info(r) for r in _succeeded(s, ctx.target_id, dest_site)]
+        pinned = pinned_replica_ids(s, ctx.target_id)
     paths = {r.id: r.dr_path for r in infos}
     chain = {r.id: (r.chain_id, r.seq) for r in infos}
     stuck: dict[int, int] = {}  # chain_id -> seq of a row whose file could not be deleted
-    for rid in prune_ids(infos, retention):
+    for rid in prune_ids(infos, retention, pinned):
         chain_id, seq = chain[rid]
         if chain_id in stuck and seq < stuck[chain_id]:
             continue  # never delete a backing file while a child that needs it still exists

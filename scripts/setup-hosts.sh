@@ -11,7 +11,7 @@
 #
 # Required env: MINIHCI_REAL_HOSTS=1, FEDORA_IMAGE (path to Fedora cloud qcow2), SSH_PUBKEY (path)
 # Optional: NUM_HOSTS (3), NFS_DIR (/srv/minihci), HOST_NFS_MOUNT (/var/lib/minihci),
-#           HOST_DR_MOUNT (/srv/minihci/dr), HOST_MEM_MB (2560), HOST_VCPUS (2),
+#           HOST_DR_MOUNT (/srv/minihci/dr), HOST_REPLICA_MOUNT (/srv/minihci/replicas), HOST_MEM_MB (2560), HOST_VCPUS (2),
 #           HOST_DISK_DIR (/var/lib/libvirt/images), SSH_USER (root), LAPTOP_IP (192.168.122.1)
 set -euo pipefail
 
@@ -29,6 +29,7 @@ NUM_HOSTS="${NUM_HOSTS:-3}"
 NFS_DIR="${NFS_DIR:-/srv/minihci}"
 HOST_NFS_MOUNT="${HOST_NFS_MOUNT:-/var/lib/minihci}"
 HOST_DR_MOUNT="${HOST_DR_MOUNT:-/srv/minihci/dr}"
+HOST_REPLICA_MOUNT="${HOST_REPLICA_MOUNT:-/srv/minihci/replicas}"
 HOST_MEM_MB="${HOST_MEM_MB:-2560}"
 HOST_VCPUS="${HOST_VCPUS:-2}"
 HOST_DISK_DIR="${HOST_DISK_DIR:-/var/lib/libvirt/images}"
@@ -47,7 +48,7 @@ rssh() { local n="$1"; shift; ssh "${SSH_OPTS[@]}" "${SSH_USER}@$(host_ip "$n")"
 
 # ---------------------------------------------------------------- laptop side
 laptop_nfs_export() {
-    sudo mkdir -p "$NFS_DIR/primary/images" "$NFS_DIR/primary/vms" "$NFS_DIR/dr" /etc/exports.d
+    sudo mkdir -p "$NFS_DIR/primary/images" "$NFS_DIR/primary/vms" "$NFS_DIR/primary/replicas" "$NFS_DIR/dr" /etc/exports.d
     local opts="${SUBNET}(rw,sync,no_root_squash,no_subtree_check)"
     local want
     want="$NFS_DIR/primary $opts
@@ -185,6 +186,23 @@ host_dr_mount() {
     rssh "$n" "mountpoint -q '$m' || timeout 60 mount '$m'"
 }
 
+# Reverse-replication root (D-041): a directory inside the primary export, mounted at the same path on every host.
+host_replica_mount() {
+    local n="$1" m="$HOST_REPLICA_MOUNT"
+    local fstab="$LAPTOP_IP:$NFS_DIR/primary/replicas $m nfs4 vers=4.2,hard,_netdev 0 0"
+    rssh "$n" "mkdir -p '$m'"
+    rssh "$n" "awk -v m='$m' '\$2==m{f=1} END{exit !f}' /etc/fstab || echo '$fstab' >> /etc/fstab"
+    rssh "$n" "mountpoint -q '$m' || timeout 60 mount '$m'"
+}
+
+# The laptop (DR host) sees the same files through a bind mount, so the path is identical on every host.
+laptop_replica_bind() {
+    local m="$HOST_REPLICA_MOUNT" src="$NFS_DIR/primary/replicas"
+    sudo mkdir -p "$m"
+    grep -qs " $m " /etc/fstab || printf '%s\n' "$src $m none bind 0 0" | sudo tee -a /etc/fstab >/dev/null
+    mountpoint -q "$m" || sudo mount "$m"
+}
+
 host_selinux() {
     local n="$1"
     if [ "$(rssh "$n" 'getsebool virt_use_nfs' | awk '{print $NF}')" != "on" ]; then
@@ -208,6 +226,7 @@ host_firewall() {
 main() {
     laptop_nfs_export
     laptop_nfs_lease
+    laptop_replica_bind
     laptop_firewall
     laptop_dhcp_entries
     laptop_etc_hosts
@@ -219,6 +238,7 @@ main() {
         host_hostname "$n"
         host_nfs_mount "$n"
         host_dr_mount "$n"
+        host_replica_mount "$n"
         host_selinux "$n"
         host_libvirtd "$n"
         host_firewall "$n"

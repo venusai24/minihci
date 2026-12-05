@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from minihci.config import Settings
+from minihci.dr.paths import dest_site_for
 from minihci.models import Host, ProtectionPolicy, Replica, Task, Vm
 from minihci.tasks.engine import enqueue
 
@@ -26,7 +27,6 @@ def _candidates(session_factory: sessionmaker[Session]) -> list[int]:
                     Vm.desired_state == "running",
                     Vm.actual_state == "running",
                     Host.status == "ready",
-                    Host.site == "primary",
                 )
                 .order_by(Vm.id)
             )
@@ -41,7 +41,7 @@ def _handle(session_factory: sessionmaker[Session], vm_id: int, settings: Settin
             return None
         policy = s.get(ProtectionPolicy, vm_id)
         host = s.get(Host, vm.host_id)
-        if policy is None or host is None or not policy.enabled or host.status != "ready" or host.site != "primary":
+        if policy is None or host is None or not policy.enabled or host.status != "ready":
             return None
         open_task = s.scalars(
             select(Task.id).where(
@@ -61,7 +61,9 @@ def _handle(session_factory: sessionmaker[Session], vm_id: int, settings: Settin
         if failed_at is not None and now - failed_at.replace(tzinfo=UTC) < retry:
             return None
         last = s.scalar(
-            select(func.max(Replica.snapshot_time)).where(Replica.vm_id == vm_id, Replica.status == "succeeded")
+            select(func.max(Replica.snapshot_time)).where(
+                Replica.vm_id == vm_id, Replica.status == "succeeded", Replica.dest_site == dest_site_for(host.site)
+            )
         )
         if last is not None and now - last < timedelta(seconds=policy.interval_s):
             return None

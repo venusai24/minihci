@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from minihci.app import create_app
 from minihci.config import Settings
 from minihci.driver.fake import FakeDriver
+from minihci.models import Host
 from tests.helpers import drain
 
 URI = "qemu+ssh://a/system"
@@ -39,6 +40,8 @@ def test_register_host_returns_202_and_pending_task(client):
             "site": "primary",
             "cpu_total": None,
             "mem_total_mb": None,
+            "fencing": "lease",
+            "fence": None,
         }
     ]
 
@@ -270,3 +273,67 @@ def test_register_dr_host(client, session_factory):
 
 def test_register_bad_site_422(client):
     assert client.post("/hosts", json={"name": "d", "libvirt_uri": URI, "site": "backup"}).status_code == 422
+
+
+POWER = {"power_uri": "qemu:///system", "power_id": "vm1"}
+
+
+def test_register_with_power(client, session_factory):
+    hid = client.post("/hosts", json={"name": "a", "libvirt_uri": URI, **POWER}).json()["target_id"]
+    with session_factory() as s:
+        h = s.get(Host, hid)
+        assert (h.power_uri, h.power_id) == ("qemu:///system", "vm1")
+    assert client.get("/hosts").json()[0]["fencing"] == "power"
+
+
+@pytest.mark.parametrize("half", [{"power_uri": "qemu:///system"}, {"power_id": "vm1"}])
+def test_register_half_power_422(client, half):
+    assert client.post("/hosts", json={"name": "a", "libvirt_uri": URI, **half}).status_code == 422
+
+
+def test_put_power_enqueues_task(client, session_factory):
+    drv = FakeDriver()
+    drv.add_host(URI, 8, 16384)
+    hid = client.post("/hosts", json={"name": "a", "libvirt_uri": URI}).json()["target_id"]
+    drain(session_factory, drv)
+    assert client.get("/hosts").json()[0]["fencing"] == "lease"
+    r = client.put(f"/hosts/{hid}/power", json=POWER)
+    assert r.status_code == 202
+    assert client.get(f"/tasks/{r.json()['task_id']}").json()["type"] == "host.power_set"
+    drain(session_factory, drv)
+    with session_factory() as s:
+        assert s.get(Host, hid).power_id == "vm1"
+    r = client.put(f"/hosts/{hid}/power", json={"power_uri": None, "power_id": None})
+    assert r.status_code == 202
+    drain(session_factory, drv)
+    with session_factory() as s:
+        assert s.get(Host, hid).power_uri is None
+    assert client.put(f"/hosts/{hid}/power", json={"power_uri": "x"}).status_code == 422
+    assert client.put("/hosts/999/power", json=POWER).status_code == 404
+
+
+def test_host_json_fence_null_without_rows(client):
+    client.post("/hosts", json={"name": "a", "libvirt_uri": URI})
+    assert client.get("/hosts").json()[0]["fence"] is None
+
+
+def test_put_power_conflict_409_and_race_fails_task_clearly(client, session_factory):
+    drv = FakeDriver()
+    drv.add_host(URI, 8, 16384)
+    drv.add_host("qemu+ssh://b/system", 8, 16384)
+    a = client.post("/hosts", json={"name": "a", "libvirt_uri": URI, **POWER}).json()["target_id"]
+    b = client.post("/hosts", json={"name": "b", "libvirt_uri": "qemu+ssh://b/system"}).json()["target_id"]
+    drain(session_factory, drv)
+    assert client.put(f"/hosts/{b}/power", json=POWER).status_code == 409
+    # race: the pair is free when the PUT is accepted, taken by the time the task runs
+    with session_factory() as s, s.begin():
+        s.get(Host, a).power_uri = s.get(Host, a).power_id = None
+    r = client.put(f"/hosts/{b}/power", json=POWER)
+    assert r.status_code == 202
+    with session_factory() as s, s.begin():
+        h = s.get(Host, a)
+        h.power_uri, h.power_id = POWER["power_uri"], POWER["power_id"]
+    drain(session_factory, drv)
+    t = client.get(f"/tasks/{r.json()['task_id']}").json()
+    assert t["state"] in ("failed", "rolled_back")
+    assert f"power endpoint already used by host {a}" in t["error"]

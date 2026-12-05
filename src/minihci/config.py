@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     storage_root: str = "/srv/minihci/images"
     image_root: str = "/srv/minihci/base"
     dr_root: str = "/srv/minihci/dr"
+    primary_replica_root: str = (
+        "/srv/minihci/replicas"  # D-041: reverse replicas, same path on every primary host and the DR host
+    )
     replication_tick_s: float = 5
     replication_retry_s: float = 60
     backup_timeout_s: float = 1800
@@ -34,6 +37,9 @@ class Settings(BaseSettings):
     heartbeat_ping_timeout_s: float = 3
     heartbeat_suspect_misses: int = 3
     heartbeat_dead_after_s: float = 30
+    fence_timeout_s: float = 30  # host.fence: wait this long for the BMC to report OFF
+    fence_retry_s: float = 30
+    fence_poll_s: float = 1
     ha_restart_max_attempts: int = 3  # failed restart tasks per VM per host outage, then it waits in pending_restart
     max_attempts: int = 3
     vm_shutdown_timeout_s: float = 60

@@ -348,8 +348,14 @@ def test_replication_metrics(session_factory, monkeypatch):
             )
     client = TestClient(create_app(Settings(), session_factory=session_factory))
     text = client.get("/metrics").text
-    assert _samples(text, "minihci_replication_lag_seconds") == {(("vm", "v1"),): 30.0, (("vm", "v2"),): 259200.0}
-    assert _samples(text, "minihci_replication_within_target") == {(("vm", "v1"),): 1.0, (("vm", "v2"),): 0.0}
+    assert _samples(text, "minihci_replication_lag_seconds") == {
+        (("dest_site", "dr"), ("vm", "v1")): 30.0,
+        (("dest_site", "dr"), ("vm", "v2")): 259200.0,
+    }
+    assert _samples(text, "minihci_replication_within_target") == {
+        (("dest_site", "dr"), ("vm", "v1")): 1.0,
+        (("dest_site", "dr"), ("vm", "v2")): 0.0,
+    }
     reps = _samples(text, "minihci_replicas")
     assert reps[(("mode", "full"), ("status", "succeeded"))] == 3
     assert reps[(("mode", "incremental"), ("status", "pruned"))] == 1
@@ -375,5 +381,5 @@ def test_replication_metrics_never_replicated_vm_is_out_of_target(session_factor
         s.add(ProtectionPolicy(vm_id=v.id, interval_s=60, retention=3, enabled=True))
     client = TestClient(create_app(Settings(), session_factory=session_factory))
     text = client.get("/metrics").text
-    assert _samples(text, "minihci_replication_within_target") == {(("vm", "fresh"),): 0.0}
+    assert _samples(text, "minihci_replication_within_target") == {(("dest_site", "dr"), ("vm", "fresh")): 0.0}
     assert _samples(text, "minihci_replication_lag_seconds") == {}

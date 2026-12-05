@@ -31,7 +31,9 @@ bash scripts/check.sh             # full gate (includes crash tests)
 
 Crash tests (`tests/test_crash.py`) kill a real worker mid-task; `CRASH_ITERS` sets iterations.
 
-The driver contract suite (`tests/contract/`) runs against real hosts only when `MINIHCI_REAL_HOSTS` is set. Run it only on hosts you own, with `uv sync --extra libvirt`.
+Run `check.sh` from a shell with no `MINIHCI_*` variables exported (`unset $(env | grep -o '^MINIHCI_[A-Z_]*')`), because two tests assert the default settings. Run only one pytest session at a time against the test database.
+
+The driver contract suite (`tests/contract/`) runs against real hosts only when `MINIHCI_REAL_HOSTS` is set. Run it only on hosts you own, with `uv sync --extra libvirt`. Scripts that touch real hosts (`scripts/acceptance_*.py`, `probe_*.py`) are never part of the test suite. Start the worker and the API from the checkout you are testing, and restart both after changing code.
 
 ## Conventions
 

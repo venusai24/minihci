@@ -21,6 +21,7 @@ def build_driver(settings: Settings) -> HostDriver:
             image_root=settings.image_root,
             storage_root=settings.storage_root,
             dr_root=settings.dr_root,
+            primary_replica_root=settings.primary_replica_root,
             backup_timeout_s=settings.backup_timeout_s,
         )
     raise NotImplementedError(f"driver not implemented: {settings.driver}")

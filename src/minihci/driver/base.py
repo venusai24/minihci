@@ -72,6 +72,12 @@ class DomainStatus:
         return self.state is DomainState.PAUSED and self.reason == "ioerror"
 
 
+class PowerState(StrEnum):
+    ON = "on"
+    OFF = "off"
+    UNKNOWN = "unknown"
+
+
 @runtime_checkable
 class HostDriver(Protocol):
     def ping(self, uri: str, timeout: float = 3) -> bool: ...  # True if the host answers within timeout
@@ -87,6 +93,9 @@ class HostDriver(Protocol):
     # shutdown_domain: graceful and asynchronous. Raises DomainNotFound if the domain is missing,
     # DriverError if not running; may return before the domain is actually off.
     def shutdown_domain(self, uri: str, name: str) -> None: ...
+    def suspend_domain(
+        self, uri: str, name: str
+    ) -> None: ...  # DomainNotFound; DriverError unless running; no-op if paused
     def resume_domain(self, uri: str, name: str) -> None: ...  # DomainNotFound; DriverError if not paused
     def reboot_domain(self, uri: str, name: str) -> None: ...  # DomainNotFound; DriverError if not running
     def disk_exists(self, path: str) -> bool: ...
@@ -109,3 +118,9 @@ class HostDriver(Protocol):
     # create_blank_disk: qcow2, capacity of `like`; DriverError if path exists or like missing
     def create_blank_disk(self, path: str, like: str) -> None: ...
     def disk_allocation(self, path: str) -> int: ...  # bytes allocated on storage; DriverError if missing
+    def power_off(
+        self, power_uri: str, power_id: str
+    ) -> None: ...  # idempotent; HostUnreachable if the BMC is down; DriverError if power_id unknown
+    def power_status(
+        self, power_uri: str, power_id: str
+    ) -> PowerState: ...  # never raises HostUnreachable: UNKNOWN instead

@@ -4,7 +4,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from minihci.driver.base import DomainSpec, DomainState, HostUnreachable
-from minihci.models import HaRestart, Host, Task, Vm
+from minihci.ha.fencing import outage_key, power_fence_ok
+from minihci.models import HaRestart, Host, HostFence, Task, Vm
 from minihci.scheduler.config import load_config
 from minihci.scheduler.placement import NoCapacity, place
 from minihci.tasks.executor import Step, StepContext, TaskType
@@ -31,12 +32,23 @@ def _target(ctx: StepContext) -> tuple[Vm, str] | None:
         return vm, s.get(Host, row.to_host_id).libvirt_uri
 
 
+def _require_power_fence(ctx: StepContext, s, old: Host, vm_name: str) -> None:
+    """M7: a host with a power endpoint is fenced only by a succeeded host_fences row for this outage."""
+    if old.power_uri is not None and not power_fence_ok(s, old, ctx.settings, datetime.now(UTC)):
+        raise RuntimeError(
+            f"host {old.name} has no power fence for this outage; refusing to start a second copy of vm {vm_name}"
+        )
+
+
 def _assert_fenced(ctx: StepContext, vm_name: str) -> None:
-    """Refuse unless the old host is still `dead` (read under the scheduler lock) and does not run the domain."""
+    """Refuse unless the old host is still `dead` (read under the scheduler lock) and does not run the domain.
+    A power host also needs its power fence; there HostUnreachable proves nothing, so the fence row decides."""
     with ctx.session_factory() as s, s.begin():
         s.execute(text("SELECT pg_advisory_xact_lock(:ns, 0)"), {"ns": LOCK_NAMESPACE["scheduler"]})
         old = s.get(Host, ctx.params["dead_host_id"])
         name, status, uri = old.name, old.status, old.libvirt_uri
+        if status == "dead":
+            _require_power_fence(ctx, s, old, vm_name)
         reclaiming = s.scalars(
             select(Task.id)
             .where(Task.type == "host.reclaim", Task.target_id == old.id, Task.state.in_(("pending", "running")))
@@ -66,6 +78,7 @@ def choose_host(ctx: StepContext) -> None:
         if old.status != "dead":
             raise RuntimeError(f"host {old.name} is {old.status}, not dead; refusing to restart its vm")
         vm = s.get(Vm, ctx.target_id)
+        _require_power_fence(ctx, s, old, vm.name)
         rows = s.execute(
             select(Vm.host_id, func.sum(Vm.vcpus), func.sum(Vm.mem_mb))
             .where(Vm.desired_state != "absent", Vm.id != vm.id)
@@ -149,6 +162,16 @@ def mark_running(ctx: StepContext) -> None:
         vm = s.get(Vm, ctx.target_id)
         vm.host_id = row.to_host_id
         vm.actual_state = "running"
+        vm.state_reason = None
+        old = s.get(Host, row.from_host_id)
+        if old.power_uri is not None:
+            row.fenced_at = s.scalar(
+                select(HostFence.fenced_at).where(
+                    HostFence.host_id == old.id,
+                    HostFence.status == "succeeded",
+                    HostFence.failed_at == outage_key(old, ctx.settings, datetime.now(UTC)),
+                )
+            )
         if row.running_at is None:
             now = datetime.now(UTC)
             row.running_at = now
@@ -164,6 +187,7 @@ def mark_pending_restart(ctx: StepContext) -> None:
         old = s.get(Host, dead_id)
         if old.status == "dead" and vm.host_id == dead_id:
             vm.actual_state = "pending_restart"
+            vm.state_reason = None
         else:
             ctx.log.warning(
                 "ha_restart_abandoned",

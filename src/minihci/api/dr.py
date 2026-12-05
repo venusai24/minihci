@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 from minihci.api.deps import get_session
 from minihci.api.idempotency import fingerprint, run_idempotent
 from minihci.dr.chain import RPO_WINDOW, ReplicaInfo, rpo_status
-from minihci.models import DrFailover, Host, ProtectionPolicy, Replica, Task, Vm
+from minihci.dr.paths import dest_site_for
+from minihci.models import DrFailback, DrFailover, Host, ProtectionPolicy, Replica, Task, Vm
 from minihci.scheduler.config import load_config
-from minihci.scheduler.placement import PLACEABLE_STATUSES, fits
+from minihci.scheduler.placement import PLACEABLE_STATUSES, NoCapacity, fits, place
 from minihci.tasks.engine import enqueue
 from minihci.tasks.locks import LOCK_NAMESPACE
 
@@ -31,6 +32,15 @@ class FailoverIn(BaseModel):
     replica_id: int | None = None
     host_id: int | None = None
     force: bool = False
+
+
+class FailbackIn(BaseModel):
+    host_id: int | None = None
+    replica_id: int | None = Field(
+        None,
+        description="validated only: must be a succeeded reverse (dest_site=primary) replica of this VM; the "
+        "failback always ships a fresh final increment and overlays on that",
+    )
 
 
 def _now() -> datetime:
@@ -61,9 +71,6 @@ def put_protection(
         vm = s.scalars(select(Vm).where(Vm.id == vm_id).with_for_update()).first()
         if vm is None or vm.desired_state == "absent":
             raise HTTPException(404, "vm not found")
-        host = s.get(Host, vm.host_id)
-        if host is not None and host.site == "dr":
-            raise HTTPException(409, "vm runs at the DR site; protection cannot be changed")
         busy = s.scalars(
             select(Task.id).where(
                 Task.type == "vm.delete", Task.target_id == vm_id, Task.state.in_(("pending", "running"))
@@ -90,10 +97,13 @@ def protection_status(s: Session, p: ProtectionPolicy, now: datetime) -> dict[st
     """lag_s / last_replicated_at come from the newest succeeded replica regardless of age (a stale VM must
     still report its lag); achieved_rpo_s comes from succeeded+pruned rows inside RPO_WINDOW, filtered in SQL."""
     cutoff = now - RPO_WINDOW
+    host = s.scalar(select(Host).join(Vm, Vm.host_id == Host.id).where(Vm.id == p.vm_id))
+    dest_site = dest_site_for(host.site) if host is not None else "dr"  # the current direction only
     rows = s.scalars(
         select(Replica)
         .where(
             Replica.vm_id == p.vm_id,
+            Replica.dest_site == dest_site,
             Replica.status.in_(("succeeded", "pruned")),
             Replica.snapshot_time >= cutoff,
         )
@@ -111,7 +121,7 @@ def protection_status(s: Session, p: ProtectionPolicy, now: datetime) -> dict[st
         )
         for r in rows
     ]
-    ok = (Replica.vm_id == p.vm_id, Replica.status == "succeeded")
+    ok = (Replica.vm_id == p.vm_id, Replica.dest_site == dest_site, Replica.status == "succeeded")
     replica_count = s.scalar(select(func.count()).select_from(Replica).where(*ok)) or 0
     newest = s.scalar(select(func.max(Replica.snapshot_time)).where(*ok))
     st = rpo_status(history, p.interval_s, now)  # adapter: only achieved_rpo_s and target_s are used from it
@@ -119,6 +129,7 @@ def protection_status(s: Session, p: ProtectionPolicy, now: datetime) -> dict[st
     within = lag is not None and max(st.achieved_rpo_s or 0, lag) <= st.target_s
     return {
         "vm_id": p.vm_id,
+        "dest_site": dest_site,
         "interval_s": p.interval_s,
         "retention": p.retention,
         "enabled": p.enabled,
@@ -147,6 +158,7 @@ def list_replicas(vm_id: int, session: Session = Depends(get_session)) -> list[d
     return [
         {
             "id": r.id,
+            "dest_site": r.dest_site,
             "mode": r.mode,
             "status": r.status,
             "chain_id": r.chain_id,
@@ -188,6 +200,104 @@ def list_failovers(vm_id: int, session: Session = Depends(get_session)) -> list[
         }
         for r in rows
     ]
+
+
+@router.get("/vms/{vm_id}/failbacks")
+def list_failbacks(vm_id: int, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+    """D-041: the stored planned-failback numbers, newest first."""
+    if session.get(Vm, vm_id) is None:
+        raise HTTPException(404, "vm not found")
+    rows = session.scalars(select(DrFailback).where(DrFailback.vm_id == vm_id).order_by(DrFailback.id.desc()))
+    return [
+        {
+            "id": r.id,
+            "task_id": r.task_id,
+            "from_host_id": r.from_host_id,
+            "to_host_id": r.to_host_id,
+            "replica_id": r.replica_id,
+            "started_at": _ts(r.started_at),
+            "paused_at": _ts(r.paused_at),
+            "running_at": _ts(r.running_at),
+            "failback_ms": r.failback_ms,
+            "final_sync_bytes": r.final_sync_bytes,
+            "data_loss_s": r.data_loss_s,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/vms/{vm_id}/failback", status_code=202)
+def failback_vm(
+    vm_id: int,
+    request: Request,
+    body: FailbackIn | None = None,
+    idempotency_key: Annotated[str | None, Header()] = None,
+) -> JSONResponse:
+    """D-041 planned failback. Same lock order as failover (VM row, open-task check, scheduler lock (3, 0)); the
+    task re-checks everything under (3, 0). The task picks its own final replica (replica_id is only validated
+    here), so only the resolved target host goes into the params."""
+    body = body or FailbackIn()
+
+    def create(s: Session):
+        vm = s.scalars(select(Vm).where(Vm.id == vm_id).with_for_update()).first()
+        if vm is None or vm.desired_state == "absent":
+            raise HTTPException(404, "vm not found")
+        busy = s.scalars(
+            select(Task.id).where(
+                Task.type.like("vm.%"), Task.target_id == vm_id, Task.state.in_(("pending", "running"))
+            )
+        ).first()
+        if busy is not None:
+            raise HTTPException(409, "vm has an open task")
+        s.execute(text("SELECT pg_advisory_xact_lock(:ns, 0)"), {"ns": LOCK_NAMESPACE["scheduler"]})
+        if s.get(Host, vm.host_id).site != "dr":
+            raise HTTPException(409, "vm is not at the DR site")
+        if vm.desired_state != "running" or vm.actual_state != "running":
+            raise HTTPException(409, f"vm is {vm.desired_state}/{vm.actual_state}, not running")
+        q = select(Replica.id).where(
+            Replica.vm_id == vm_id, Replica.dest_site == "primary", Replica.status == "succeeded"
+        )
+        if body.replica_id is not None:
+            q = q.where(Replica.id == body.replica_id)
+        if s.scalars(q.limit(1)).first() is None:
+            raise HTTPException(
+                409,
+                f"replica {body.replica_id} is not a succeeded reverse replica of this vm"
+                if body.replica_id is not None
+                else "vm has no succeeded reverse replica",
+            )
+        policy = s.get(ProtectionPolicy, vm_id)
+        if policy is None or not policy.enabled:
+            raise HTTPException(409, "reverse protection is not enabled")
+        rows = s.execute(
+            select(Vm.host_id, func.sum(Vm.vcpus), func.sum(Vm.mem_mb))
+            .where(Vm.desired_state != "absent", Vm.id != vm_id)
+            .group_by(Vm.host_id)
+        )
+        usage = {hid: (int(cpu), int(mem)) for hid, cpu, mem in rows}
+        config = load_config(s)
+        if body.host_id is not None:
+            host = s.get(Host, body.host_id)
+            if host is None or not fits(vm, host, usage, config, allow_dr=False):
+                raise HTTPException(409, "host is not a ready primary-site host with capacity for this vm")
+        else:
+            try:
+                host = place(vm, list(s.scalars(select(Host).order_by(Host.id))), usage, config)
+            except NoCapacity:
+                raise HTTPException(409, "no primary-site host has capacity for this vm") from None
+        return enqueue(s, "vm.dr_failback", vm_id, {"to_host_id": host.id})
+
+    task, created = run_idempotent(
+        request.app.state.session_factory,
+        idempotency_key,
+        fingerprint({"op": "vm.dr_failback", "vm_id": vm_id, "host_id": body.host_id, "replica_id": body.replica_id}),
+        create,
+    )
+    headers = {"Location": f"/tasks/{task.id}"}
+    if not created:
+        headers["Idempotent-Replayed"] = "true"
+    log.info("task_enqueued", extra={"fields": {"task_id": task.id}})
+    return JSONResponse({"task_id": task.id, "target_id": task.target_id}, status_code=202, headers=headers)
 
 
 @router.get("/replication")
@@ -240,10 +350,14 @@ def failover_vm(
             replica = s.get(Replica, body.replica_id)
             if replica is None or replica.vm_id != vm_id or replica.status != "succeeded":
                 raise HTTPException(409, f"replica {body.replica_id} is not a succeeded replica of this vm")
+            if replica.dest_site != "dr":
+                raise HTTPException(
+                    409, f"replica {body.replica_id} is not a 'dr' replica (a reverse copy cannot fail over)"
+                )
         else:
             replica = s.scalars(
                 select(Replica)
-                .where(Replica.vm_id == vm_id, Replica.status == "succeeded")
+                .where(Replica.vm_id == vm_id, Replica.status == "succeeded", Replica.dest_site == "dr")
                 .order_by(Replica.snapshot_time.desc(), Replica.id.desc())
                 .limit(1)
             ).first()

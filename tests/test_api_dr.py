@@ -118,12 +118,11 @@ def test_put_protection_404_missing_and_absent(client, session_factory, vm):
     assert client.put(f"/vms/{vm}/protection", json=BODY).status_code == 404
 
 
-def test_put_protection_dr_site_vm_409(client, session_factory, vm):
+def test_put_protection_dr_site_vm_accepted(client, session_factory, vm):
     with session_factory() as s, s.begin():
         s.scalars(select(Host)).first().site = "dr"
     r = client.put(f"/vms/{vm}/protection", json=BODY)
-    assert r.status_code == 409
-    assert r.json()["detail"] == "vm runs at the DR site; protection cannot be changed"
+    assert r.status_code == 202
 
 
 def test_put_protection_409_when_delete_open(client, session_factory, vm):
@@ -208,6 +207,7 @@ def test_replicas_newest_first(client, session_factory, vm):
         "id",
         "mode",
         "status",
+        "dest_site",
         "chain_id",
         "seq",
         "snapshot_time",

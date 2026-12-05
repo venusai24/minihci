@@ -1,5 +1,6 @@
 """One suite for every HostDriver implementation."""
 
+import os
 import time
 from contextlib import contextmanager
 
@@ -15,6 +16,7 @@ from minihci.driver.base import (
     HostStats,
     HostUnreachable,
     MigrationResult,
+    PowerState,
 )
 from minihci.driver.fake import FakeDriver
 
@@ -77,6 +79,21 @@ def test_state_errors_on_wrong_state(env: Env):
             d.start_domain(env.uri1, name)  # already running
         with pytest.raises(DriverError):
             d.undefine_domain(env.uri1, name)  # running
+
+
+def test_suspend_resume_roundtrip(env: Env):
+    d = env.driver
+    with vm(env, start=True) as (name, _disk, _):
+        d.suspend_domain(env.uri1, name)
+        assert d.domain_state(env.uri1, name) == DomainState.PAUSED
+        d.suspend_domain(env.uri1, name)  # idempotent
+        d.resume_domain(env.uri1, name)
+        assert d.domain_state(env.uri1, name) == DomainState.RUNNING
+        d.destroy_domain(env.uri1, name)
+        with pytest.raises(DriverError):
+            d.suspend_domain(env.uri1, name)  # shut off
+    with pytest.raises(DomainNotFound):
+        d.suspend_domain(env.uri1, env.name())
 
 
 def test_missing_domain_errors(env: Env):
@@ -263,3 +280,31 @@ def test_blank_disk_exists_and_deletes(env: Env):
         assert not d.disk_exists(t0)
         with pytest.raises(DriverError):
             d.disk_allocation(t0)
+
+
+def _bmc(env: Env) -> tuple[str, str]:
+    if env.kind == "fake":
+        return "ipmi://bmc", env.uri1
+    raw = os.environ.get("MINIHCI_REAL_BMC")
+    if not raw:
+        pytest.skip("real hosts: set MINIHCI_REAL_BMC=power_uri,power_id")
+    uri, _, pid = raw.partition(",")
+    if not uri or not pid:
+        pytest.fail(f"MINIHCI_REAL_BMC must be 'power_uri,power_id', got {raw!r}")
+    return uri, pid
+
+
+def test_power_status_shape(env: Env):
+    uri, pid = _bmc(env)
+    assert isinstance(env.driver.power_status(uri, pid), PowerState)
+
+
+def test_power_off_unknown_id_raises(env: Env):
+    uri, _ = _bmc(env)
+    with pytest.raises(DriverError):
+        env.driver.power_off(uri, "fake://nope")
+
+
+def test_power_status_unknown_id_is_unknown(env: Env):
+    uri, _ = _bmc(env)
+    assert env.driver.power_status(uri, "fake://nope") == PowerState.UNKNOWN

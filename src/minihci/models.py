@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     false,
     func,
@@ -31,6 +32,14 @@ class Host(Base):
         CheckConstraint("site in ('primary','dr')", name="ck_hosts_site"),
         Index("uq_hosts_name_live", "name", unique=True, postgresql_where=text("status <> 'removed'")),
         Index("uq_hosts_uri_live", "libvirt_uri", unique=True, postgresql_where=text("status <> 'removed'")),
+        CheckConstraint("(power_uri IS NULL) = (power_id IS NULL)", name="ck_hosts_power_both"),
+        Index(
+            "uq_hosts_power",
+            "power_uri",
+            "power_id",
+            unique=True,
+            postgresql_where=text("status <> 'removed' AND power_uri IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -42,6 +51,8 @@ class Host(Base):
     last_heartbeat: Mapped[datetime | None]
     missed_heartbeats: Mapped[int] = mapped_column(default=0, server_default="0")
     site: Mapped[str] = mapped_column(default="primary", server_default="primary")
+    power_uri: Mapped[str | None] = mapped_column(default=None)  # simulated BMC endpoint (D-038)
+    power_id: Mapped[str | None] = mapped_column(default=None)
 
 
 class Vm(Base):
@@ -160,7 +171,31 @@ class HaRestart(Base):
     failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     running_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recovery_ms: Mapped[int | None]
+    fenced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HostFence(Base):
+    __tablename__ = "host_fences"
+    __table_args__ = (
+        UniqueConstraint("task_id", name="uq_host_fences_task_id"),
+        CheckConstraint("method in ('power','manual')", name="ck_host_fences_method"),
+        CheckConstraint("status in ('running','succeeded','failed')", name="ck_host_fences_status"),
+        Index(
+            "uq_host_fences_success", "host_id", "failed_at", unique=True, postgresql_where=text("status = 'succeeded'")
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id"))
+    failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    method: Mapped[str]
+    status: Mapped[str] = mapped_column(default="running", server_default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    fenced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fence_ms: Mapped[int | None]
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class ProtectionPolicy(Base):
@@ -184,7 +219,9 @@ class Replica(Base):
         CheckConstraint("mode in ('full','incremental')", name="ck_replicas_mode"),
         CheckConstraint("status in ('running','succeeded','failed','pruned')", name="ck_replicas_status"),
         CheckConstraint("seq >= 0", name="ck_replicas_seq"),
+        CheckConstraint("dest_site in ('dr','primary')", name="ck_replicas_dest_site"),
         Index("ix_replicas_vm_status_time", "vm_id", "status", "snapshot_time"),
+        Index("ix_replicas_vm_dest_status_time", "vm_id", "dest_site", "status", "snapshot_time"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -193,6 +230,7 @@ class Replica(Base):
     host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id"))  # where the copy was taken
     mode: Mapped[str]
     status: Mapped[str] = mapped_column(default="running", server_default="running")
+    dest_site: Mapped[str] = mapped_column(default="dr", server_default="dr")
     # chain_id, dr_path, checkpoint, snapshot_time are set from the row id right after the insert
     chain_id: Mapped[int | None] = mapped_column(BigInteger)  # id of the chain's full replica; a full points at itself
     seq: Mapped[int]
@@ -224,4 +262,24 @@ class DrFailover(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     running_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failover_ms: Mapped[int | None]
+    data_loss_s: Mapped[float | None] = mapped_column(REAL)
+
+
+class DrFailback(Base):
+    __tablename__ = "dr_failbacks"
+    __table_args__ = (UniqueConstraint("task_id", name="uq_dr_failbacks_task_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    vm_id: Mapped[int] = mapped_column(ForeignKey("vms.id"))
+    replica_id: Mapped[int | None] = mapped_column(ForeignKey("replicas.id"))
+    from_host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id"))
+    to_host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id"))
+    from_disk_path: Mapped[str]
+    disk_path: Mapped[str]
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    running_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failback_ms: Mapped[int | None]
+    final_sync_bytes: Mapped[int | None] = mapped_column(BigInteger)
     data_loss_s: Mapped[float | None] = mapped_column(REAL)

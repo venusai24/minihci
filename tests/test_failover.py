@@ -203,3 +203,13 @@ def test_paused_and_crashed_vms_of_a_dead_host_are_restarted_too(session_factory
     set_host(session_factory, ha, "dead")
     failover_once(session_factory, S)
     assert [t.target_id for t in tasks(session_factory)] == [v]
+
+
+def test_open_replicate_does_not_block_ha_restart(session_factory, driver, ha):
+    add_ready_host(session_factory, driver, name="b", uri=URI_B)
+    v = make_vm(session_factory, driver, ha)
+    set_host(session_factory, ha, "dead")
+    with session_factory() as s, s.begin():
+        enqueue(s, "vm.replicate", v, {}).state = "running"
+    failover_once(session_factory, S)
+    assert [t.target_id for t in tasks(session_factory)] == [v]
